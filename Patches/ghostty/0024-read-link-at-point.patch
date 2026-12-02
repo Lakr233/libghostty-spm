@@ -1,0 +1,138 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 439195c..b3c1626 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1266,6 +1266,13 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
+                                               ghostty_selection_s,
+                                               ghostty_text_s*);
+ GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
++// Read an untrusted link target at top-left-origin surface-local host points,
++// using Command-click link matching without sending input or opening the link.
++// Returns an empty string on a miss. On success, kind is written if supplied,
++// and the caller owns the UTF-8 string and frees it with ghostty_string_free.
++GHOSTTY_API ghostty_string_s ghostty_surface_read_link(
++    ghostty_surface_t, double, double,
++    ghostty_action_open_url_kind_e* GHOSTTY_NULLABLE);
+ 
+ #ifdef __APPLE__
+ GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);
+diff --git a/src/Surface.zig b/src/Surface.zig
+index eaa9cc3..1f37d13 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -4443,6 +4443,86 @@ const Link = struct {
+     selection: terminal.Selection,
+ };
+ 
++pub const LinkTarget = struct {
++    url: [:0]const u8,
++    kind: apprt.action.OpenUrl.Kind,
++};
++
++/// Resolve a link without delivering input or changing selection or hover.
++/// Positions are surface pixels. The caller owns the returned UTF-8 copy.
++pub fn readLinkAt(
++    self: *Surface,
++    alloc: Allocator,
++    pos: rendererpkg.Coordinate.Surface,
++) !?LinkTarget {
++    self.renderer_state.mutex.lockUncancelable(global.io());
++    defer self.renderer_state.mutex.unlock(global.io());
++
++    const size = self.size;
++    if (size.cell.width == 0 or size.cell.height == 0) return null;
++    const grid = size.grid();
++    const screen = self.renderer_state.terminal.screens.active;
++    const columns = @min(grid.columns, screen.pages.cols);
++    const rows = @min(grid.rows, screen.pages.rows);
++    const coord: rendererpkg.Coordinate = .{ .surface = pos };
++    const point = coord.convert(.terminal, size).terminal;
++    const width: f64 = @floatFromInt(size.cell.width);
++    const height: f64 = @floatFromInt(size.cell.height);
++    const available = size.terminal();
++    const grid_width = @min(@as(f64, @floatFromInt(available.width)), width * @as(f64, @floatFromInt(columns)));
++    const grid_height = @min(@as(f64, @floatFromInt(available.height)), height * @as(f64, @floatFromInt(rows)));
++    // Pointer conversion normally clamps to a cell. Padding, remainder
++    // pixels and points outside the grid all miss for a lookup.
++    if (!(point.x >= 0 and point.x < grid_width and
++        point.y >= 0 and point.y < grid_height)) return null;
++
++    const pin = screen.pages.pin(.{ .viewport = .{
++        .x = @intFromFloat(point.x / width),
++        .y = @intFromFloat(point.y / height),
++    } }) orelse return null;
++
++    // An OSC 8 label may itself look like an address. Only use its target.
++    if (pin.rowAndCell().cell.hyperlink) {
++        if (!self.config.link_osc8) return null;
++        const uri = self.osc8URI(pin) orelse return null;
++        if (!validLinkTarget(uri)) return null;
++        return .{ .url = try alloc.dupeSentinel(u8, uri, 0), .kind = .osc8 };
++    }
++
++    const link = (try self.linkAtPin(pin, input.ctrlOrSuper(.{}))) orelse return null;
++    if (link.action != .open) return null;
++
++    // A hard right edge can cut off a remote renderer's link. Ghostty's
++    // regex can stop before punctuation, so require a visible separator
++    // before that edge. Soft-wrapped continuations are already matched
++    // as part of the same logical line.
++    const last = link.selection.end();
++    const last_columns = @min(last.node.cols(), columns);
++    if (last.x >= last_columns) return null;
++    if (!last.rowAndCell().row.wrap) {
++        const remaining = @as(usize, last_columns) - last.x;
++        const delimited = for (last.cells(.right)[1..remaining]) |cell| {
++            if (cell.wide == .spacer_tail) continue;
++            switch (cell.codepoint()) {
++                0, ' ', '\t' => if (!cell.hasGrapheme()) break true,
++                else => {},
++            }
++        } else false;
++        if (!delimited) return null;
++    }
++
++    const text = try screen.selectionString(alloc, .{ .sel = link.selection, .trim = false });
++    if (validLinkTarget(text)) return .{ .url = text, .kind = .unknown };
++    alloc.free(text);
++    return null;
++}
++
++fn validLinkTarget(text: []const u8) bool {
++    return text.len > 0 and
++        std.mem.indexOfScalar(u8, text, 0) == null and
++        std.unicode.utf8ValidateSlice(text);
++}
++
+ /// Returns the link at the given cursor position, if any.
+ ///
+ /// Requires the renderer mutex is held.
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 548169b..f6153a1 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1980,6 +1980,24 @@ pub const CAPI = struct {
+         ptr.deinit();
+     }
+ 
++    export fn ghostty_surface_read_link(
++        surface: *Surface,
++        x: f64,
++        y: f64,
++        kind: ?*apprt.action.OpenUrl.Kind,
++    ) String {
++        const scale = surface.getContentScale() catch return .empty;
++        const target = surface.core_surface.readLinkAt(global.alloc(), .{
++            .x = x * @as(f64, scale.x),
++            .y = y * @as(f64, scale.y),
++        }) catch |err| {
++            log.warn("error reading link err={}", .{err});
++            return .empty;
++        } orelse return .empty;
++        if (kind) |out| out.* = target.kind;
++        return .fromSlice(target.url);
++    }
++
+     /// Tell the surface that it needs to schedule a render
+     export fn ghostty_surface_refresh(surface: *Surface) void {
+         surface.refresh();

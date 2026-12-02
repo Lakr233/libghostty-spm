@@ -756,6 +756,82 @@ import XCTest
                 waitForExpectations(timeout: 4)
             }
 
+            func testHostCanDisableUnmodifiedWebLinkTaps() throws {
+                app.terminate()
+                app.launchArguments = [
+                    "--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture",
+                    "--ui-testing-no-web-links-on-tap",
+                ]
+                launchApp()
+                let terminal = try requireTerminalInteractionTarget()
+                waitForOutputLine("alpha beta gamma")
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                let opened = app.staticTexts["terminal.openedURL"]
+                XCTAssertTrue(opened.waitForExistence(timeout: 4))
+                let before = opened.value as? String
+                let link = pointerCell(in: terminal, column: 10, row: 0)
+                func tapLink() {
+                    if isIPad {
+                        link.tap()
+                    } else {
+                        link.press(forDuration: 0.01)
+                    }
+                }
+
+                tapLink()
+                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: terminal)
+                waitForExpectations(timeout: 4)
+                XCTAssertEqual(opened.value as? String, before)
+
+                // The ordinary click still toggles the keyboard, and the
+                // explicit Command gesture still reaches the URL delegate.
+                tapLink()
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                let command = app.buttons["Command"]
+                XCTAssertTrue(command.waitForExistence(timeout: 4))
+                command.tap()
+                tapLink()
+                let didOpen = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value == %@", "https://example.com/tap"),
+                    object: opened,
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [didOpen], timeout: 4), .completed)
+            }
+
+            func testHostCanConsumeOrForwardAnUnmodifiedCapturedTap() throws {
+                app.terminate()
+                app.launchArguments = ["--ui-testing", "--ui-testing-captured-taps"]
+                launchApp()
+                let terminal = try requireTerminalInteractionTarget()
+                waitForOutputLine("captured tap fixture")
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+
+                let receipt = app.staticTexts["terminal.capturedTap"]
+                XCTAssertTrue(receipt.waitForExistence(timeout: 4))
+                func tap(column: Int) {
+                    let point = pointerCell(in: terminal, column: column, row: 1)
+                    if isIPad {
+                        point.tap()
+                    } else {
+                        point.press(forDuration: 0.01)
+                    }
+                }
+
+                // The override consumes the first tap. Use a different cell
+                // for the second tap so that any stray bytes are identifiable.
+                tap(column: 4)
+                expectation(for: NSPredicate(format: "value == %@", "1:"), evaluatedWith: receipt)
+                waitForExpectations(timeout: 4)
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
+
+                // A declined tap reaches the program and toggles the keyboard.
+                tap(column: 7)
+                let reports = "2:ESC[<35;8;2MESC[<0;8;2MESC[<0;8;2m"
+                expectation(for: NSPredicate(format: "value == %@", reports), evaluatedWith: receipt)
+                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: terminal)
+                waitForExpectations(timeout: 4)
+            }
+
             func testInlineTouchMenuOpensLinks() throws {
                 app.terminate()
                 app.launchArguments = ["--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture"]

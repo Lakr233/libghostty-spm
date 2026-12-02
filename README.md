@@ -205,6 +205,14 @@ state.onOpenURL = { url, _ in
 }
 ```
 
+Hosts with their own interaction can call `readLink(at:)` on
+`TerminalSurface`, `UITerminalView`, or `AppTerminalView`. The lookup
+returns the OSC 8 destination or Ghostty's text match and its source.
+It respects soft wraps and declines ambiguous text matches at a hard right
+edge. It leaves selection and pointer state alone and sends no terminal
+input. The host decides when to use the result, including while a program
+is tracking the mouse, and validates the target before opening it.
+
 On iOS a tap on an http or https link opens it without toggling the
 keyboard; a tap elsewhere, a file path included, clicks and toggles the
 keyboard as usual. Any link opens through the touch menu's Open Link, or
@@ -212,6 +220,11 @@ with a tap while ⌘ is armed on the keyboard bar or held on a hardware
 keyboard. A tap finds a link's URL through Ghostty's link preview, so with
 `link-previews = false` only the menu and ⌘ open links, and with
 `link-previews = osc8` a tap opens only OSC 8 hyperlinks.
+Hosts can override `UITerminalView.openWebLinkFromTap(at:)` to supply their
+own policy for these taps. Returning false keeps the usual click and
+keyboard behavior. Command taps and the Open Link menu use their usual paths.
+The hook also receives eligible taps when a program tracks the mouse.
+The default leaves those taps to the program.
 
 `TerminalViewState.onHoverLink` hears the link before the click: the URL of
 the highlighted link under the pointer (Cmd held, by default), an OSC 8

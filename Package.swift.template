@@ -8,6 +8,8 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("InferIsolatedConformances"),
     .enableUpcomingFeature("MemberImportVisibility"),
     .enableUpcomingFeature("ExistentialAny"),
+    // Release generation selects the XCFramework carrying ghostty_surface_read_link.
+    .define("GHOSTTY_HAS_READ_LINK"),
 ]
 
 let package = Package(
