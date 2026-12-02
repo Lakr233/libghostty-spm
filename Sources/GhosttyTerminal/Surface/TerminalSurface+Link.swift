@@ -19,11 +19,17 @@ public extension TerminalSurface {
     /// the same coordinate space as `sendMousePos`. This leaves the mouse,
     /// hover, and selection alone. It sends no input and opens no URL.
     ///
-    /// OSC 8 targets take precedence over the visible label. Text links use
-    /// Ghostty's Command-click matching, including soft wraps. A text match
-    /// without a separator before a hard right edge is ambiguous and reads
-    /// as nil. Lookup is independent of mouse reporting and link previews.
+    /// OSC 8 targets take precedence over the visible label. When
+    /// `link-osc8` is disabled, a hyperlinked cell returns nil. Plain text
+    /// links use Ghostty's Command-click matcher, including soft wraps.
+    /// Matched file paths are returned as terminal text. A text match
+    /// without a separator before a hard right edge reads as nil.
+    /// Lookup is independent of mouse reporting and link previews.
     /// Hosts decide whether to activate a link and validate its destination.
+    ///
+    /// Schedule this read with `DispatchQueue.main.async` from Ghostty's
+    /// open URL, link hover, or mouse shape callbacks. Ghostty can hold the
+    /// renderer lock while delivering those callbacks.
     ///
     /// Returns nil for a miss, a freed surface, or a prebuilt binary from
     /// before the lookup API was added.

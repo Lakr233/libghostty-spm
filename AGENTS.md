@@ -1110,8 +1110,10 @@ the two must describe the same targets.
 While the checked-in manifest still points at a binary that predates
 `ghostty_surface_read_link`, `readLink(at:)` returns nil there. The local
 manifest and the release template define `GHOSTTY_HAS_READ_LINK` for the
-source-built binary. Source Build runs `TerminalReadLinkTests` against its
-macOS slice with the local manifest, and PR Build & Test checks the fallback
+source-built binary. Source Build checks the exported symbol on every slice
+and runs `TerminalReadLinkTests` against its macOS slice with the local
+manifest. The test report must include a passing scale-two lookup case,
+which is only compiled with that define. PR Build & Test checks the fallback
 on the previous public binary. The generated release manifest enables the
 lookup after the updated XCFramework is published.
 

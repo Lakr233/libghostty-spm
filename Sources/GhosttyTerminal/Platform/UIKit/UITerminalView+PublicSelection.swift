@@ -24,6 +24,11 @@
 
         /// Reads the link under a point in this view's coordinates. See
         /// ``TerminalSurface/readLink(at:)`` for the lookup and its limits.
+        /// This shares ``viewportCell(at:)``'s coordinate mapping. When
+        /// rendering between rows, exact hits require `.restsAnywhere`
+        /// or waiting for scrolling to settle. From Ghostty's open URL,
+        /// link hover, or mouse shape callbacks, schedule the read with
+        /// `DispatchQueue.main.async`.
         func readLink(at point: CGPoint) -> TerminalLink? {
             guard bounds.contains(point) else { return nil }
             return surface?.readLink(at: surfacePoint(point))

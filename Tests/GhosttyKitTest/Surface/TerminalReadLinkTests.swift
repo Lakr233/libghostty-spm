@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import GhosttyKit
@@ -7,7 +8,9 @@ import Testing
 @MainActor
 struct TerminalReadLinkTests {
     #if GHOSTTY_HAS_READ_LINK
-        private func grid(_ surface: TerminalSurface, in harness: GhosttySurfaceHarness) async throws -> TerminalSelectionGrid {
+        private func grid(
+            _ surface: TerminalSurface, in harness: GhosttySurfaceHarness, scale: CGFloat = 1,
+        ) async throws -> TerminalSelectionGrid {
             let initial = try #require(surface.size())
             surface.setSize(width: initial.cellWidthPixels * 50, height: initial.cellHeightPixels * 12)
             let metrics = try #require(surface.size())
@@ -26,13 +29,74 @@ struct TerminalReadLinkTests {
             harness.receive("\u{1B}[?1049h\u{1B}[H\u{1B}[2J")
             let first = try #require(surface.readCells(0 ... 0, columns: Int(metrics.columns), viewport: true))
             return try #require(TerminalSelectionGrid(
-                metrics: metrics, scale: 1, firstBaseline: first.firstBaseline, imeBottom: surface.imePoint().y,
+                metrics: metrics, scale: scale, firstBaseline: first.firstBaseline, imeBottom: surface.imePoint().y,
             ))
         }
 
         private func center(_ grid: TerminalSelectionGrid, column: Int, row: Int = 0) -> CGPoint {
             let cell = grid.rect(for: row * grid.columns + column, viewportOffset: 0)
             return CGPoint(x: cell.midX, y: cell.midY)
+        }
+
+        @Test
+        func testContentScaleTwoUsesViewPoints() async throws {
+            let harness = await GhosttySurfaceHarness.make()
+            defer { harness.tearDown() }
+            let surface = try #require(harness.surface)
+            let initial = try #require(surface.size())
+            harness.coordinator.scaleFactor = { 2 }
+            harness.coordinator.synchronizeMetrics()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while surface.size()?.cellHeightPixels == initial.cellHeightPixels, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(surface.size()?.cellHeightPixels != initial.cellHeightPixels)
+            let grid = try await grid(surface, in: harness, scale: 2)
+
+            let target = "https://scale-two.test"
+            harness.receive("\u{1B}[4;15H\u{1B}]8;;\(target)\u{1B}\\x\u{1B}]8;;\u{1B}\\")
+            let point = center(grid, column: 14, row: 3)
+            #expect(surface.readLink(at: point)?.url == target)
+            #expect(surface.readLink(at: CGPoint(x: point.x * 2, y: point.y * 2)) == nil)
+            #expect(surface.readLink(at: center(grid, column: 13, row: 3)) == nil)
+        }
+
+        @Test
+        func `AppKit hit testing maps the top and bottom of the view to the matching terminal rows`() async throws {
+            let turn = await GhosttySurfaceHarness.make()
+            turn.coordinator.freeSurface()
+            defer { turn.tearDown() }
+            let rig = AppKitInputRig()
+            defer { rig.tearDown() }
+            let view = rig.view
+            let surface = try #require(view.surface)
+            let scale = CGFloat(view.core.scaleFactor())
+            let metrics = try #require(surface.size())
+
+            rig.receive("\u{1B}[?1049h\u{1B}[H\u{1B}[2Jfirst")
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                _ = surface.performBindingAction("select_all")
+                if surface.selectionRegion()?.rows == Int(metrics.rows) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            try #require(surface.selectionRegion()?.rows == Int(metrics.rows))
+
+            let top = "https://top.test"
+            let bottom = "https://bottom.test"
+            rig.receive(
+                "\u{1B}[H\u{1B}[2J\u{1B}]8;;\(top)\u{1B}\\first\u{1B}]8;;\u{1B}\\"
+                    + "\u{1B}[\(metrics.rows);1H\u{1B}]8;;\(bottom)\u{1B}\\last\u{1B}]8;;\u{1B}\\\u{1B}[H",
+            )
+            let first = try #require(surface.readCells(0 ... 0, columns: Int(metrics.columns), viewport: true))
+            let grid = try #require(TerminalSelectionGrid(
+                metrics: metrics, scale: scale, firstBaseline: first.firstBaseline, imeBottom: surface.imePoint().y,
+            ))
+            let topCell = center(grid, column: 2)
+            let bottomCell = center(grid, column: 2, row: Int(metrics.rows) - 1)
+            #expect(view.readLink(at: CGPoint(x: topCell.x, y: view.bounds.height - topCell.y))?.url == top)
+            #expect(view.readLink(at: CGPoint(x: bottomCell.x, y: view.bounds.height - bottomCell.y))?.url == bottom)
+            #expect(view.readLink(at: CGPoint(x: view.bounds.minX - 1, y: view.bounds.midY)) == nil)
         }
 
         @Test

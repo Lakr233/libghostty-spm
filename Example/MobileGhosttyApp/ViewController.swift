@@ -9,6 +9,12 @@ final class ViewController: UIViewController {
 
     private lazy var terminalView = MobileExampleTerminalView(frame: .zero)
     private lazy var shellSession: ShellSession = .init(shell: defaultSandboxShell)
+    private var terminalSession: InMemoryTerminalSession {
+        #if DEBUG
+            if testsCapturedTaps { return capturedTapSession }
+        #endif
+        return shellSession.terminalSession
+    }
     private var isKeyboardVisible = false
     private lazy var keyboardOverlapConstraint = terminalView.bottomAnchor.constraint(
         lessThanOrEqualTo: view.bottomAnchor,
@@ -30,6 +36,13 @@ final class ViewController: UIViewController {
         private var gridAccessibility: TerminalGridAccessibilityView?
         private weak var scrollAccessibility: UIView?
         private var openedURLAccessibility: TerminalOpenedURLAccessibilityView?
+        private var capturedTapAccessibility: TerminalCapturedTapAccessibilityView?
+        private let testsCapturedTaps = ProcessInfo.processInfo.arguments.contains("--ui-testing-captured-taps")
+        private lazy var capturedTapSession = InMemoryTerminalSession(write: { [weak self] data in
+            DispatchQueue.main.async {
+                self?.capturedTapAccessibility?.input.append(data)
+            }
+        }, resize: { _ in })
     #endif
 
     override func viewDidLoad() {
@@ -78,7 +91,7 @@ final class ViewController: UIViewController {
         terminalView.accessibilityIdentifier = "terminal.surface"
         terminalView.accessibilityLabel = "Terminal"
         terminalView.configuration = TerminalSurfaceOptions(
-            backend: .inMemory(shellSession.terminalSession),
+            backend: .inMemory(terminalSession),
         )
         terminalView.controller = controller
         terminalView.backgroundColor = .clear
@@ -117,7 +130,7 @@ final class ViewController: UIViewController {
             }
             if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
                 let output = TerminalOutputAccessibilityView(
-                    session: shellSession.terminalSession,
+                    session: terminalSession,
                 )
                 let menus = UILabel(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
                 menus.isAccessibilityElement = true
@@ -168,6 +181,16 @@ final class ViewController: UIViewController {
                 openedURLAccessibility = openedURL
                 openedURL.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(openedURL)
+                if testsCapturedTaps {
+                    let capturedTap = TerminalCapturedTapAccessibilityView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    capturedTapAccessibility = capturedTap
+                    view.addSubview(capturedTap)
+                    terminalView.onCapturedTap = { [weak capturedTap] in
+                        guard let capturedTap else { return false }
+                        capturedTap.taps += 1
+                        return capturedTap.taps == 1
+                    }
+                }
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-scroll-anywhere") {
                     terminalView.configuration.scrollBehavior = .restsAnywhere
                 }
@@ -258,6 +281,11 @@ final class ViewController: UIViewController {
 
     private func activateTerminal() {
         #if DEBUG
+            if testsCapturedTaps {
+                terminalView.becomeFirstResponder()
+                terminalSession.receive("\u{1B}[2J\u{1B}[H\u{1B}[?1003h\u{1B}[?1006hcaptured tap fixture")
+                return
+            }
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-link-fixture") {
                 terminalView.becomeFirstResponder()
                 let text = "\u{1B}[2J\u{1B}[H"
@@ -466,6 +494,34 @@ final class ViewController: UIViewController {
 }
 
 #if DEBUG
+    private final class TerminalCapturedTapAccessibilityView: UIView {
+        var taps = 0
+        var input = Data()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isAccessibilityElement = true
+            accessibilityTraits = .staticText
+            accessibilityIdentifier = "terminal.capturedTap"
+            accessibilityLabel = "Captured Tap"
+            isUserInteractionEnabled = false
+            alpha = 0.01
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override var accessibilityValue: String? {
+            get {
+                let bytes = String(decoding: input, as: UTF8.self)
+                return "\(taps):\(bytes.replacingOccurrences(of: "\u{1B}", with: "ESC"))"
+            }
+            set {}
+        }
+    }
+
     private final class TerminalGridAccessibilityView: UIView {
         static let padding = 2
         var cellSize: CGSize?
@@ -666,6 +722,9 @@ private extension UIColor {
 private final class MobileExampleTerminalView: TerminalView {
     override func openWebLinkFromTap(at point: CGPoint) -> Bool {
         #if DEBUG
+            if isMouseCaptured, let onCapturedTap {
+                return onCapturedTap()
+            }
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-no-web-links-on-tap") {
                 return false
             }
@@ -675,6 +734,7 @@ private final class MobileExampleTerminalView: TerminalView {
 
     #if DEBUG
         var onSystemMenuItems: (([UIMenuElement]) -> Void)?
+        var onCapturedTap: (() -> Bool)?
 
         private var showsTestMenuItems: Bool {
             ProcessInfo.processInfo.arguments.contains("--ui-testing-touch-menu")
