@@ -220,6 +220,11 @@ with a tap while ⌘ is armed on the keyboard bar or held on a hardware
 keyboard. A tap finds a link's URL through Ghostty's link preview, so with
 `link-previews = false` only the menu and ⌘ open links, and with
 `link-previews = osc8` a tap opens only OSC 8 hyperlinks.
+Hosts can override `UITerminalView.openWebLinkFromTap(at:)` to supply their
+own policy for these taps. Returning false keeps the usual click and
+keyboard behavior. Command taps and the Open Link menu use their usual paths.
+The hook also receives eligible taps when a program tracks the mouse.
+The default leaves those taps to the program.
 
 `TerminalViewState.onHoverLink` hears the link before the click: the URL of
 the highlighted link under the pointer (Cmd held, by default), an OSC 8

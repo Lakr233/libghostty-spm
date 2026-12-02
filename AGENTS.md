@@ -911,7 +911,12 @@ keyboard alone, and so does a tap without modifiers on an http or https
 link when the host handles it (`openWebLink`, `linkProbe.opened`). Any other link a plain tap lands on, a file path in
 particular, is clicked plainly and toggles the keyboard: Ghostty's default
 link regex matches paths, and tapping the prompt must still raise the
-keyboard. Ghostty matches a link only under ⌘ alone
+keyboard. The platform view calls `openWebLinkFromTap(at:)` after it has
+handled menu and scroll gestures. A host can override it to look up and
+open its own links or return false to fall through to the usual click and
+keyboard paths. The hook also runs while mouse tracking is active; the
+default implementation leaves those clicks to the program.
+Ghostty matches a link only under ⌘ alone
 (`ctrlOrSuper` is super on Darwin) and with the mouse untracked, and looks
 again only when the pointer reaches another cell (`link_point`), behind
 the embedded apprt's drop of sub-pixel moves, so each probe and click moves

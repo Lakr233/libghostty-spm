@@ -756,9 +756,54 @@ import XCTest
                 waitForExpectations(timeout: 4)
             }
 
+            func testHostCanDisableUnmodifiedWebLinkTaps() throws {
+                app.terminate()
+                app.launchArguments = [
+                    "--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture",
+                    "--ui-testing-no-web-links-on-tap",
+                ]
+                launchApp()
+                let terminal = try requireTerminalInteractionTarget()
+                waitForOutputLine("alpha beta gamma")
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                let opened = app.staticTexts["terminal.openedURL"]
+                XCTAssertTrue(opened.waitForExistence(timeout: 4))
+                let before = opened.value as? String
+                let link = pointerCell(in: terminal, column: 10, row: 0)
+                func tapLink() {
+                    if isIPad {
+                        link.tap()
+                    } else {
+                        link.press(forDuration: 0.01)
+                    }
+                }
+
+                tapLink()
+                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: terminal)
+                waitForExpectations(timeout: 4)
+                XCTAssertEqual(opened.value as? String, before)
+
+                // The ordinary click still toggles the keyboard, and the
+                // explicit Command gesture still reaches the URL delegate.
+                tapLink()
+                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                let command = app.buttons["Command"]
+                XCTAssertTrue(command.waitForExistence(timeout: 4))
+                command.tap()
+                tapLink()
+                let didOpen = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value == %@", "https://example.com/tap"),
+                    object: opened,
+                )
+                XCTAssertEqual(XCTWaiter.wait(for: [didOpen], timeout: 4), .completed)
+            }
+
             func testInlineTouchMenuOpensLinks() throws {
                 app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture"]
+                app.launchArguments = [
+                    "--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture",
+                    "--ui-testing-no-web-links-on-tap",
+                ]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")

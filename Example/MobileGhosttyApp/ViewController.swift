@@ -664,6 +664,15 @@ private extension UIColor {
 
 /// Demonstrates the independent subclass hooks without changing the default menu.
 private final class MobileExampleTerminalView: TerminalView {
+    override func openWebLinkFromTap(at point: CGPoint) -> Bool {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing-no-web-links-on-tap") {
+                return false
+            }
+        #endif
+        return super.openWebLinkFromTap(at: point)
+    }
+
     #if DEBUG
         var onSystemMenuItems: (([UIMenuElement]) -> Void)?
 
