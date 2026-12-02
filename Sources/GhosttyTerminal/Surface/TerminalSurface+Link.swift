@@ -35,8 +35,7 @@ public extension TerminalSurface {
             defer { ghostty_string_free(result) }
             guard let ptr = result.ptr, result.len > 0 else { return nil }
             let bytes = UnsafeRawBufferPointer(start: ptr, count: Int(result.len))
-            guard let url = String(validating: bytes, as: UTF8.self) else { return nil }
-            return TerminalLink(url: url, kind: TerminalOpenURLKind(kind))
+            return TerminalLink(url: String(decoding: bytes, as: UTF8.self), kind: TerminalOpenURLKind(kind))
         #else
             return nil
         #endif
