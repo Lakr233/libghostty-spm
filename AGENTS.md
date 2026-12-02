@@ -892,6 +892,15 @@ detected in the text) and `.osc8` with `error.UntrustedLink` and spawns
 open only when the host takes them. Tests in
 `Tests/GhosttyKitTest/Surface/TerminalOpenURLDelegateTests.swift`.
 
+`TerminalSurface.readLink(at:)` looks up the untrusted target in surface
+points with a top-left origin. Each platform view offers the same method
+in its own coordinates. Patch 0024 reuses Ghostty's Command-click matching
+under the renderer lock, preserves OSC 8 targets and soft wraps, and declines
+an undelimited text match at a hard right edge. The result is copied before
+the lock is released. Lookup leaves mouse, selection, and hover state alone
+and runs independently of mouse reporting or `link-previews`. The host owns
+activation and URL validation.
+
 On iOS a finger Command-clicks three ways (`UITerminalView+TouchLink`): the
 touch menu leads with Open Link (`terminal.openLink`) when a link lies at
 its point — for a selection, where the selection began
@@ -1092,6 +1101,14 @@ template (release.yml and `build.sh --download-url` both call it), so an edit
 made only to `Package.swift` is lost at the next release. release.yml also
 copies `Package.local.swift` over `Package.swift` to run the test matrix, so
 the two must describe the same targets.
+
+While the checked-in manifest still points at a binary that predates
+`ghostty_surface_read_link`, `readLink(at:)` returns nil there. The local
+manifest and the release template define `GHOSTTY_HAS_READ_LINK` for the
+source-built binary. Source Build runs `TerminalReadLinkTests` against its
+macOS slice with the local manifest, and PR Build & Test checks the fallback
+on the previous public binary. The generated release manifest enables the
+lookup after the updated XCFramework is published.
 
 ### Release Versioning
 

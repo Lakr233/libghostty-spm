@@ -23,13 +23,14 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-macos
+            runner: macos-26
           - target: x86_64-macos
           - target: aarch64-ios
           - target: aarch64-ios-simulator
@@ -53,6 +54,10 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Set up Xcode for Swift tests
+        if: matrix.target == 'aarch64-macos'
+        run: sudo xcode-select -s /Applications/Xcode.app
+
       - name: Clone Ghostty
         run: |
           git clone https://github.com/ghostty-org/ghostty ./References/ghostty-upstream
@@ -72,3 +77,14 @@ jobs:
             echo "[!] libghostty.a links GNU libintl (LGPL)"
             exit 1
           fi
+
+      - name: Test read-only link lookup with the source-built library
+        if: matrix.target == 'aarch64-macos'
+        run: |
+          mkdir -p BinaryTarget
+          xcodebuild -create-xcframework \
+            -library "$RUNNER_TEMP/libghostty/lib/libghostty.a" \
+            -headers "$RUNNER_TEMP/libghostty/include" \
+            -output "$PWD/BinaryTarget/GhosttyKit.xcframework"
+          cp Package.local.swift Package.swift
+          swift test --filter TerminalReadLinkTests

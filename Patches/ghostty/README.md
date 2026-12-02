@@ -341,6 +341,11 @@ to move back.
   the whole stack again for every target. OpenGL has no completion
   callback and is left alone.
 
+- `0024-read-link-at-point.patch` — `ghostty_surface_read_link` returns an
+  owned UTF-8 link target at a point in the viewport without routing
+  pointer input. It reuses Ghostty's link matcher and the OSC 8 cell
+  destination and declines an ambiguous implicit link at a hard right edge.
+
 Dropped once upstream carried them: `0014-free-text-signature.patch`
 (`ghostty_surface_free_text` taking the surface, upstream `4803d58b`). A
 patch that only "already applies" is a liability — the day its context

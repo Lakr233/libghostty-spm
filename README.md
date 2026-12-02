@@ -205,6 +205,14 @@ state.onOpenURL = { url, _ in
 }
 ```
 
+Hosts with their own interaction can call `readLink(at:)` on
+`TerminalSurface`, `UITerminalView`, or `AppTerminalView`. The lookup
+returns the OSC 8 destination or Ghostty's text match and its source.
+It respects soft wraps and declines ambiguous text matches at a hard right
+edge. It leaves selection and pointer state alone and sends no terminal
+input. The host decides when to use the result, including while a program
+is tracking the mouse, and validates the target before opening it.
+
 On iOS a tap on an http or https link opens it without toggling the
 keyboard; a tap elsewhere, a file path included, clicks and toggles the
 keyboard as usual. Any link opens through the touch menu's Open Link, or
