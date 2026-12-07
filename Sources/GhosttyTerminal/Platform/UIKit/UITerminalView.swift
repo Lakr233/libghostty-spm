@@ -105,6 +105,19 @@
             }
         }
 
+        /// Handles an eligible unmodified finger tap in this view's
+        /// coordinates, including while the program tracks the mouse.
+        /// The default offers a web link to the URL delegate while the
+        /// program isn't tracking the mouse.
+        /// Override to supply your own policy or return false to let the
+        /// tap click and toggle the keyboard as usual. Return true when
+        /// the tap was handled. Command taps and Open Link use their own paths.
+        /// This hook can call ``readLink(at:)`` and is unused on Mac Catalyst.
+        open func openWebLinkFromTap(at point: CGPoint) -> Bool {
+            guard let surface, !surface.isMouseCaptured else { return false }
+            return openWebLink(at: point, on: surface)
+        }
+
         /// Shows the system text loupe over the moving endpoint while a finger
         /// drags a selection handle or extends a selection, on by default.
         /// It needs iOS 17 or later and never appears on visionOS or Mac Catalyst.

@@ -6,12 +6,20 @@ on:
     branches: [main]
     paths:
       - .github/workflows/source-build.yml
+      - Ghostty.build
       - Ghostty.ref
+      - Package.local.swift
+      - Package.swift
+      - Package.swift.template
       - Patches/**
       - Script/apply-patches.sh
       - Script/build-ghostty.sh
       - Script/prepare-zig-lib.sh
       - Script/support/**
+      - Sources/GhosttyTerminal/Platform/AppKit/AppTerminalView+PublicSelection.swift
+      - Sources/GhosttyTerminal/Platform/UIKit/UITerminalView+PublicSelection.swift
+      - Sources/GhosttyTerminal/Surface/TerminalSurface+Link.swift
+      - Tests/GhosttyKitTest/Surface/TerminalReadLinkTests.swift
 
 permissions:
   contents: read
@@ -23,13 +31,14 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.target }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-macos
+            runner: macos-26
           - target: x86_64-macos
           - target: aarch64-ios
           - target: aarch64-ios-simulator
@@ -53,6 +62,10 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Set up Xcode for Swift tests
+        if: matrix.target == 'aarch64-macos'
+        run: sudo xcode-select -s /Applications/Xcode.app
+
       - name: Clone Ghostty
         run: |
           git clone https://github.com/ghostty-org/ghostty ./References/ghostty-upstream
@@ -66,9 +79,41 @@ jobs:
             "${{ matrix.target }}" \
             "$RUNNER_TEMP/libghostty"
 
-      - name: Refuse libintl
+      - name: Check exported symbols
         run: |
-          if nm -g -U "$RUNNER_TEMP/libghostty/lib/libghostty.a" | grep libintl_; then
+          symbols="$RUNNER_TEMP/libghostty-symbols.txt"
+          nm -g -U "$RUNNER_TEMP/libghostty/lib/libghostty.a" > "$symbols"
+          if grep libintl_ "$symbols"; then
             echo "[!] libghostty.a links GNU libintl (LGPL)"
             exit 1
           fi
+          if ! grep -Eq '[[:space:]]T[[:space:]]_ghostty_surface_read_link$' "$symbols"; then
+            echo "[!] libghostty.a does not export ghostty_surface_read_link"
+            exit 1
+          fi
+
+      - name: Test read-only link lookup with the source-built library
+        if: matrix.target == 'aarch64-macos'
+        run: |
+          mkdir -p BinaryTarget
+          xcodebuild -create-xcframework \
+            -library "$RUNNER_TEMP/libghostty/lib/libghostty.a" \
+            -headers "$RUNNER_TEMP/libghostty/include" \
+            -output "$PWD/BinaryTarget/GhosttyKit.xcframework"
+          cp Package.local.swift Package.swift
+          report="$RUNNER_TEMP/read-link-tests.xml"
+          swift test --disable-xctest --enable-swift-testing \
+            --filter TerminalReadLinkTests --xunit-output "$report"
+          python3 - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not any(
+              case.get("classname") == "GhosttyKitTest.TerminalReadLinkTests"
+              and case.get("name") == "testContentScaleTwoUsesViewPoints()"
+              and not list(case)
+              for case in cases
+          ):
+              sys.exit("The source-built link lookup test did not run and pass.")
+          PY
