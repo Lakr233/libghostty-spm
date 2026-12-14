@@ -34,6 +34,9 @@ jobs:
       - name: Check Licenses
         run: ./Script/check-licenses.sh
 
+      - name: Check Conventions
+        run: ./Script/check-conventions.sh
+
       - name: Check Binary Source Notices
         run: |
           source=$(mktemp -d)

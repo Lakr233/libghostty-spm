@@ -36,6 +36,11 @@ if ! command -v zig >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! xcrun -f metal >/dev/null 2>&1; then
+    echo "[!] Metal toolchain not found. Run: xcodebuild -downloadComponent MetalToolchain"
+    exit 1
+fi
+
 CACHE_ROOT="${BUILD_CACHE_ROOT:-$ROOT_DIR/build/cache}"
 GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$CACHE_ROOT/zig-global}"
 LOCAL_CACHE_DIR="$CACHE_ROOT/$ZIG_TARGET/zig-local"

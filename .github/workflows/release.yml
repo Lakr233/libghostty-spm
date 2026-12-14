@@ -38,6 +38,9 @@ jobs:
       - name: Check Licenses
         run: ./Script/check-licenses.sh
 
+      - name: Check Conventions
+        run: ./Script/check-conventions.sh
+
       - name: Resolve Release
         id: release
         run: |
