@@ -4,13 +4,14 @@
 //
 
 #if canImport(UIKit)
+    import CoreGraphics
+    import Foundation
     import GhosttyKit
     import UIKit
     #if canImport(GameController)
         import GameController
     #endif
 
-    /// Mouse/trackpad interaction state; behavior lives in +Interaction.
     struct PointerInteractionState {
         var session = TerminalPointerButtonSession()
         var lastLocation: CGPoint?
@@ -19,15 +20,10 @@
         var selectionStartPoint: CGPoint?
         var lastSelectionRect: CGRect?
         var pendingSelectionMenuPoint: CGPoint?
-        /// Capture sampled at the matching press. Nil when no button is down.
         var gestureCaptured: Bool?
         var panOwnsTouchSequence = false
         var suppressNextTouchEnd = false
         var mouseShape: TerminalMouseShape = .default
-
-        var activeButton: ghostty_input_mouse_button_e? {
-            session.reported
-        }
     }
 
     extension UITerminalView {
@@ -44,10 +40,7 @@
         }
 
         enum IndirectPointerPhase {
-            case began
-            case moved
-            case ended
-            case cancelled
+            case began, moved, ended, cancelled
         }
 
         func handleIndirectPointerTouches(
@@ -59,13 +52,9 @@
 
             #if !targetEnvironment(macCatalyst)
                 if pointer.suppressNextTouchEnd, hasIndirectPointerTouch {
-                    if phase == .ended || phase == .cancelled {
-                        pointer.suppressNextTouchEnd = false
-                        return true
-                    }
                     pointer.suppressNextTouchEnd = false
+                    if phase == .ended || phase == .cancelled { return true }
                 }
-
                 if pointer.panOwnsTouchSequence, hasIndirectPointerTouch {
                     if phase == .began {
                         pointer.panOwnsTouchSequence = false
@@ -77,22 +66,14 @@
 
             guard hasIndirectPointerTouch,
                   let touch = touches.first(where: { $0.type == .indirectPointer })
-            else {
-                return false
-            }
+            else { return false }
 
             touchSelection.lastInputWasDirect = false
             if phase == .began {
                 dismissTouchSelection()
+                if !isFirstResponder { becomeFirstResponder() }
             }
             core.setFocus(true)
-            // A pointer click claims keyboard focus the way a finger tap
-            // does — without this, clicking a terminal with a mouse or
-            // trackpad never made it first responder and hardware keys kept
-            // going to whatever held focus before.
-            if phase == .began, !isFirstResponder {
-                becomeFirstResponder()
-            }
             stopMomentumScrolling(settle: .pointer)
 
             let button = pointerButton(from: event)
@@ -122,11 +103,7 @@
                 }
                 sendPointerPosition(at: location)
                 if let sent = pointer.session.press(button) {
-                    surface?.sendMouseButton(
-                        state: GHOSTTY_MOUSE_PRESS,
-                        button: sent,
-                        mods: pointerMods(),
-                    )
+                    sendPointerButton(GHOSTTY_MOUSE_PRESS, sent)
                 }
 
             case .moved:
@@ -148,11 +125,7 @@
                 sendPointerPosition(at: location)
                 let released = pointer.session.reported
                 if let sent = pointer.session.finish() {
-                    surface?.sendMouseButton(
-                        state: GHOSTTY_MOUSE_RELEASE,
-                        button: sent,
-                        mods: pointerMods(),
-                    )
+                    sendPointerButton(GHOSTTY_MOUSE_RELEASE, sent)
                 }
                 if released == GHOSTTY_MOUSE_LEFT {
                     finishPointerSelection(at: location)
@@ -167,14 +140,17 @@
             return true
         }
 
+        private func sendPointerButton(
+            _ state: ghostty_input_mouse_state_e,
+            _ button: ghostty_input_mouse_button_e,
+        ) {
+            surface?.sendMouseButton(state: state, button: button, mods: pointerMods())
+        }
+
         func pointerButton(from event: UIEvent?) -> ghostty_input_mouse_button_e {
             guard let event else { return GHOSTTY_MOUSE_LEFT }
             let mask = event.buttonMask
-            var extra: Int?
-            for number in TerminalPointerPolicy.extraButtonRange where mask.contains(.button(number)) {
-                extra = number
-                break
-            }
+            let extra = TerminalPointerPolicy.extraButtonRange.first { mask.contains(.button($0)) }
             return TerminalPointerPolicy.ghosttyButton(
                 secondary: mask.contains(.secondary),
                 middle: mask.contains(.button(3)),
@@ -189,99 +165,72 @@
                 return TerminalInputModifiers(from: hover.modifierFlags).ghosttyMods
             }
             #if !targetEnvironment(macCatalyst) && canImport(GameController)
-                if let live = gameControllerPointerMods() {
-                    return live
-                }
+                if let live = gameControllerPointerMods() { return live }
             #endif
             #if targetEnvironment(macCatalyst)
                 if hardwareKeyboard.heldModifierFlags.isEmpty, let flags = CGEvent(source: nil)?.flags {
                     var mods = TerminalInputModifiers()
-                    if flags.contains(.maskCommand) {
-                        mods.insert(.super_)
-                    }
-                    if flags.contains(.maskControl) {
-                        mods.insert(.ctrl)
-                    }
-                    if flags.contains(.maskShift) {
-                        mods.insert(.shift)
-                    }
-                    if flags.contains(.maskAlternate) {
-                        mods.insert(.alt)
+                    for (mask, mod): (CGEventFlags, TerminalInputModifiers) in [
+                        (.maskCommand, .super_), (.maskControl, .ctrl), (.maskShift, .shift), (.maskAlternate, .alt),
+                    ] where flags.contains(mask) {
+                        mods.insert(mod)
                     }
                     return mods.ghosttyMods
                 }
             #endif
-            return TerminalInputModifiers(from: hardwareKeyboard.heldModifierFlags)
-                .ghosttyMods
+            return TerminalInputModifiers(from: hardwareKeyboard.heldModifierFlags).ghosttyMods
         }
 
         #if !targetEnvironment(macCatalyst) && canImport(GameController)
             func gameControllerPointerMods() -> ghostty_input_mods_e? {
                 guard let keyboard = GCKeyboard.coalesced?.keyboardInput else { return nil }
-                let pressed: (GCKeyCode) -> Bool = { key in
-                    keyboard.button(forKeyCode: key)?.isPressed == true
-                }
                 var mods = TerminalInputModifiers()
-                if pressed(.leftShift) || pressed(.rightShift) {
-                    mods.insert(.shift)
-                }
-                if pressed(.leftControl) || pressed(.rightControl) {
-                    mods.insert(.ctrl)
-                }
-                if pressed(.leftAlt) || pressed(.rightAlt) {
-                    mods.insert(.alt)
-                }
-                if pressed(.leftGUI) || pressed(.rightGUI) {
-                    mods.insert(.super_)
+                for (left, right, mod): (GCKeyCode, GCKeyCode, TerminalInputModifiers) in [
+                    (.leftShift, .rightShift, .shift),
+                    (.leftControl, .rightControl, .ctrl),
+                    (.leftAlt, .rightAlt, .alt),
+                    (.leftGUI, .rightGUI, .super_),
+                ] where keyboard.button(forKeyCode: left)?.isPressed == true
+                    || keyboard.button(forKeyCode: right)?.isPressed == true
+                {
+                    mods.insert(mod)
                 }
                 return mods.ghosttyMods
             }
         #endif
 
-        /// The pointer style is region-scoped, so it needs no reset when
-        /// the pointer leaves the view; `invalidate` re-asks the delegate
-        /// while the pointer is already inside.
         func applyMouseShape(_ raw: ghostty_action_mouse_shape_e) {
             pointer.mouseShape = TerminalMouseShape(raw)
             pointer.pointerInteraction?.invalidate()
         }
 
-        /// View points. Ghostty applies `content_scale` internally.
-        func sendPointerPosition(at point: CGPoint, remember: Bool = true) {
-            if remember {
-                pointer.lastLocation = point
-            }
-            let sent = surfacePoint(point)
-            surface?.sendMousePos(
-                x: Double(sent.x),
-                y: Double(sent.y),
-                mods: pointerMods(),
-            )
+        /// `point` as `sendPointerPosition` sends it: with the part of a
+        /// row a viewport resting between rows is drawn above the engine's
+        /// rows (`pointerRowOffset`).
+        func surfacePoint(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x, y: point.y + pointerRowOffset)
         }
 
-        /// `TerminalSurfaceCoordinator.pointerRowOffsetPixels`, in points:
-        /// what a point in this view gains on its way to the engine.
+        /// View points. Ghostty applies `content_scale` internally.
+        func sendPointerPosition(at point: CGPoint, remember: Bool = true) {
+            if remember { pointer.lastLocation = point }
+            let sent = surfacePoint(point)
+            surface?.sendMousePos(x: Double(sent.x), y: Double(sent.y), mods: pointerMods())
+        }
+
         var pointerRowOffset: CGFloat {
             CGFloat(core.pointerRowOffsetPixels) / resolvedDisplayScale()
         }
 
         func refreshPointerPositionForModifierChange() {
-            guard pointer.session.reported == nil,
-                  let point = pointer.lastLocation
-            else { return }
+            guard pointer.session.reported == nil, let point = pointer.lastLocation else { return }
             sendPointerPosition(at: point, remember: false)
         }
 
         func cancelReportedPointerButton(at point: CGPoint? = nil) {
-            if let point {
-                sendPointerPosition(at: point)
-            }
+            if let point { sendPointerPosition(at: point) }
             if let sent = pointer.session.cancel() {
-                surface?.sendMouseButton(
-                    state: GHOSTTY_MOUSE_RELEASE,
-                    button: sent,
-                    mods: pointerMods(),
-                )
+                sendPointerButton(GHOSTTY_MOUSE_RELEASE, sent)
             }
             pointer.pendingSelectionMenuPoint = nil
             pointer.gestureCaptured = nil
@@ -290,49 +239,34 @@
 
         func updatePointerSelectionRect(to point: CGPoint) {
             guard let start = pointer.selectionStartPoint else { return }
-
             pointer.lastSelectionRect = CGRect(
                 x: min(start.x, point.x),
                 y: min(start.y, point.y),
                 width: abs(start.x - point.x),
                 height: abs(start.y - point.y),
             ).insetBy(dx: -2, dy: -2)
-            logPointerSelectionDiagnostics(
-                context: "updatePointerSelectionRect",
-                point: point,
-            )
+            logPointerSelectionDiagnostics(context: "updatePointerSelectionRect", point: point)
         }
 
         func finishPointerSelection(at point: CGPoint) {
             defer { pointer.selectionStartPoint = nil }
             guard let start = pointer.selectionStartPoint else { return }
-            let dragDistance = hypot(point.x - start.x, point.y - start.y)
-            if dragDistance < 2 {
+            if hypot(point.x - start.x, point.y - start.y) < 2 {
                 pointer.lastSelectionRect = nil
             } else {
                 updatePointerSelectionRect(to: point)
             }
-            logPointerSelectionDiagnostics(
-                context: "finishPointerSelection",
-                point: point,
-            )
+            logPointerSelectionDiagnostics(context: "finishPointerSelection", point: point)
         }
 
         func logPointerSelectionDiagnostics(context: String, point: CGPoint) {
-            guard TerminalDebugLog.isEnabled,
-                  TerminalDebugLog.categories.contains(.input)
-            else { return }
-
-            let rectDescription = pointer.lastSelectionRect.map {
-                NSCoder.string(for: $0)
-            } ?? "nil"
+            guard TerminalDebugLog.isEnabled, TerminalDebugLog.categories.contains(.input) else { return }
+            let rectDescription = pointer.lastSelectionRect.map { NSCoder.string(for: $0) } ?? "nil"
             let metricsDescription = surface?.size().map(\.debugSummary) ?? "nil"
-            let selection = surface?.readSelectionResult()
-            let selectionDescription = selection.map {
+            let selectionDescription = surface?.readSelectionResult().map {
                 "text=\(TerminalDebugLog.describe($0.text)) offset=\($0.offsetStart)+\($0.offsetLength)"
             } ?? "nil"
-            let word = surface?.quicklookWord()
-            let wordDescription = word.map {
+            let wordDescription = surface?.quicklookWord().map {
                 "word=\(TerminalDebugLog.describe($0.word)) offset=\($0.offsetStart)+\($0.offsetLength) point=\(String(format: "%.2f", $0.pointX))x\(String(format: "%.2f", $0.pointY))"
             } ?? "nil"
             TerminalDebugLog.log(
@@ -356,9 +290,7 @@
                 addGestureRecognizer(gesture)
             }
 
-            @objc func handleIndirectPointerSelectionGesture(
-                _ gesture: UIPanGestureRecognizer,
-            ) {
+            @objc func handleIndirectPointerSelectionGesture(_ gesture: UIPanGestureRecognizer) {
                 let location = gesture.location(in: self)
                 TerminalDebugLog.log(
                     .input,
@@ -367,11 +299,7 @@
 
                 switch gesture.state {
                 case .began:
-                    if let reported = pointer.session.reported,
-                       reported != GHOSTTY_MOUSE_LEFT
-                    {
-                        return
-                    }
+                    if let reported = pointer.session.reported, reported != GHOSTTY_MOUSE_LEFT { return }
                     core.setFocus(true)
                     stopMomentumScrolling(settle: .pointer)
                     pointer.panOwnsTouchSequence = true
@@ -381,11 +309,7 @@
                     if pointer.session.reported != GHOSTTY_MOUSE_LEFT,
                        let sent = pointer.session.press(GHOSTTY_MOUSE_LEFT)
                     {
-                        surface?.sendMouseButton(
-                            state: GHOSTTY_MOUSE_PRESS,
-                            button: sent,
-                            mods: pointerMods(),
-                        )
+                        sendPointerButton(GHOSTTY_MOUSE_PRESS, sent)
                     }
                     if pointer.selectionStartPoint == nil {
                         pointer.selectionStartPoint = location
@@ -394,22 +318,14 @@
                     sendPointerPosition(at: location)
 
                 case .changed:
-                    if pointer.gestureCaptured != true {
-                        updatePointerSelectionRect(to: location)
-                    }
+                    if pointer.gestureCaptured != true { updatePointerSelectionRect(to: location) }
                     sendPointerPosition(at: location)
 
                 case .ended:
-                    if pointer.gestureCaptured != true {
-                        updatePointerSelectionRect(to: location)
-                    }
+                    if pointer.gestureCaptured != true { updatePointerSelectionRect(to: location) }
                     sendPointerPosition(at: location)
                     if let sent = pointer.session.finish() {
-                        surface?.sendMouseButton(
-                            state: GHOSTTY_MOUSE_RELEASE,
-                            button: sent,
-                            mods: pointerMods(),
-                        )
+                        sendPointerButton(GHOSTTY_MOUSE_RELEASE, sent)
                     }
                     finishPointerSelection(at: location)
                     pointer.panOwnsTouchSequence = false
@@ -440,15 +356,10 @@
     }
 
     extension UITerminalView: UIPointerInteractionDelegate {
-        public func pointerInteraction(
-            _: UIPointerInteraction,
-            styleFor _: UIPointerRegion,
-        ) -> UIPointerStyle? {
+        public func pointerInteraction(_: UIPointerInteraction, styleFor _: UIPointerRegion) -> UIPointerStyle? {
             switch pointer.mouseShape {
-            case .text:
-                UIPointerStyle(shape: .verticalBeam(length: 24))
-            case .pointer, .notAllowed, .default, .other:
-                nil
+            case .text: UIPointerStyle(shape: .verticalBeam(length: 24))
+            case .pointer, .notAllowed, .default, .other: nil
             }
         }
     }

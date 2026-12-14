@@ -25,3 +25,23 @@ public enum GhosttyRuntimeResources {
         setenv("GHOSTTY_RESOURCES_DIR", path, 1)
     }
 }
+
+extension Bundle {
+    /// This target's resource bundle, wherever the host put it.
+    ///
+    /// SwiftPM's generated `Bundle.module` looks next to the main executable
+    /// (for a macOS app, the `.app` root, which a signed app cannot carry),
+    /// then at the absolute build path, then traps. Apps assembled from
+    /// `swift build` copy the bundle into `Contents/Resources`, so check
+    /// there first; `.module` still covers tests, Xcode builds, and CLIs.
+    static let ghosttyTerminal: Bundle = ghosttyTerminalBundle(in: Bundle.main.resourceURL) ?? .module
+
+    /// The `<package>_GhosttyTerminal.bundle` in `directory`, if any.
+    static func ghosttyTerminalBundle(in directory: URL?) -> Bundle? {
+        guard let directory,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
+              let name = names.sorted().first(where: { $0.hasSuffix("_GhosttyTerminal.bundle") })
+        else { return nil }
+        return Bundle(url: directory.appendingPathComponent(name))
+    }
+}

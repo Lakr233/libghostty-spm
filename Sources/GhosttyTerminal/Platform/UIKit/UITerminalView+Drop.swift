@@ -4,19 +4,12 @@
 //
 
 #if canImport(UIKit)
+    import Foundation
     import UIKit
     import UniformTypeIdentifiers
 
-    /// Drag and drop onto the terminal, on iOS and Mac Catalyst alike.
-    ///
-    /// Files and images are copied into ``TerminalFileStaging/directory``
-    /// and their shell-escaped paths are pasted — the drop's own
-    /// representation is gone the moment the drop completes, and a shell
-    /// that is not the app's user could not have read it anyway. A dropped
-    /// folder, link, or text pastes as text: a folder is a path the shell
-    /// can already reach. Everything a drop delivers travels the text path,
-    /// like a paste; a path or a string is never keystrokes. Dropped text is
-    /// untrusted, so it passes paste protection as a clipboard paste does.
+    /// Drag-and-drop onto the terminal: files/images stage to shell-escaped paths,
+    /// and URLs/text paste through paste protection.
     extension UITerminalView: UIDropInteractionDelegate {
         func setupDropInput() {
             addInteraction(UIDropInteraction(delegate: self))
@@ -52,9 +45,7 @@
                 return
             }
             if session.canLoadObjects(ofClass: NSURL.self) {
-                // Dragged text registers a URL too (any `word:` parses as
-                // one), so the text comes along for `text(string:urls:)`
-                // to tell a real link from the text read as one.
+                // Dragged text also registers a URL; load text alongside URLs so `text(string:urls:)` can distinguish them.
                 let hasText = session.canLoadObjects(ofClass: NSString.self)
                 _ = session.loadObjects(ofClass: NSURL.self) { [weak self] objects in
                     let urls = objects.compactMap { ($0 as? NSURL).map { $0 as URL } }

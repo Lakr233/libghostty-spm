@@ -42,3 +42,8 @@ public struct TerminalGridMetrics: Sendable, Equatable {
         )
     }
 }
+
+struct TerminalViewportMetrics: Equatable {
+    var surfaceSize: TerminalGridMetrics
+    var scale: Double
+}

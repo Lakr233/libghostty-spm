@@ -28,52 +28,33 @@ public final class TerminalViewState: ObservableObject {
     @Published public internal(set) var lastCommandExitCode: Int?
     @Published public internal(set) var lastCommandDurationNanos: UInt64?
 
-    /// Latest scrollbar geometry reported by the terminal (nil until the first
-    /// update). Drives a host-drawn scrollbar.
+    /// Latest scrollbar geometry reported by the terminal (nil until the first update).
     @Published public internal(set) var scrollbar: TerminalScrollbar?
 
-    /// The attached surface's font size in points (nil until a surface is
-    /// built): a pinch, Cmd+=/-/0, a font-size binding action or a config
-    /// reload moves it. To open every new terminal at the size last zoomed
-    /// to, hand it to the next surface's ``TerminalSurfaceOptions/fontSize``
-    /// — not to this state's own `configuration`, which would rebuild the
-    /// surface it is showing.
+    /// The attached surface's font size in points (nil until a surface is built).
+    /// Pass this to the next surface's ``TerminalSurfaceOptions/fontSize`` rather
+    /// than mutating `configuration`, which rebuilds the live surface.
     @Published public internal(set) var fontSize: Float?
 
-    /// The effective config's `background`, or the color a program set with
-    /// OSC 11 while the surface lives.
+    /// The effective config's `background`, or the color a program set with OSC 11.
     @Published public internal(set) var backgroundColor: TerminalColor
     var programBackgroundColor: TerminalColor?
 
     public internal(set) weak var surface: TerminalSurface?
 
-    /// The platform view currently presenting this state, set by the SwiftUI
-    /// representable. Weak: the state outlives detached views.
+    /// The platform view currently presenting this state (`nil` while detached;
+    /// weak because the state outlives detached views).
+    public var attachedPlatformView: TerminalView? { attachedView }
     weak var attachedView: TerminalView?
 
-    /// The platform view currently presenting this state, for host work that
-    /// needs the real view — a rendered ``TerminalView/snapshotImage()``,
-    /// coordinate math. `nil` while no view presents this state; weak like
-    /// `attachedView`, because the state outlives detached views.
-    public var attachedPlatformView: TerminalView? {
-        attachedView
-    }
-
-    /// Factory for the platform view the SwiftUI representable creates.
-    /// Hosts that need their own view behavior — an interaction lock,
-    /// custom hit testing — return a `TerminalView` subclass here; `nil`
-    /// (the default) instantiates the base class. Read once, when the
-    /// surface view is made: set it before the surface first appears.
+    /// Optional factory for a custom `TerminalView` subclass; read once when the
+    /// SwiftUI representable creates the view.
     public var makePlatformView: (@MainActor () -> TerminalView)?
     private var pendingFocusRequest = false
     var pendingPublishes = TerminalPendingPublishes()
 
-    /// Whether the attached surface should keep drawing. Hosts that keep
-    /// several surfaces mounted at once (tabs hidden behind `opacity(0)`)
-    /// set this false on the hidden ones: the surface keeps its grid,
-    /// scrollback, and session — only rendering stops and the display link
-    /// is released, instead of every mounted tab drawing frames nobody
-    /// sees. Defaults to true.
+    /// Whether the attached surface keeps drawing; set false for mounted hidden
+    /// tabs so only rendering stops and the display link is released.
     @Published public var isSurfaceVisible: Bool = true
 
     @Published public var configuration: TerminalSurfaceOptions = .init()
@@ -83,125 +64,64 @@ public final class TerminalViewState: ObservableObject {
     #if canImport(UIKit)
         #if !targetEnvironment(macCatalyst)
             /// Items of the software keyboard's input accessory bar, in order.
-            /// `nil` shows `TerminalInputAccessoryItem.defaultItems`; an empty
-            /// array hides the bar. Applied to the platform view by the SwiftUI
-            /// representable.
+            /// `nil` shows `TerminalInputAccessoryItem.defaultItems`; empty hides it.
             @Published public var inputAccessoryItems: [TerminalInputAccessoryItem]?
         #endif
     #endif
 
-    /// Host hook for clipboard decisions ghostty will not make alone: a
-    /// program reading the clipboard through OSC 52 (`clipboard-read = ask`,
-    /// the default), writing it when `clipboard-write = ask`, or a paste
-    /// that paste protection flagged as unsafe. The host presents the
-    /// request and answers it with ``TerminalClipboardConfirmationRequest/respond(allow:)``.
-    /// While this is `nil`, a program's read or write is denied silently and
-    /// a paste the user started is allowed; a host that wants programs to
-    /// read the clipboard, or wants a say on unsafe pastes, sets it.
+    /// Host hook for clipboard decisions (`clipboard-read/write = ask` or flagged
+    /// unsafe paste). Answer via ``TerminalClipboardConfirmationRequest/respond(allow:)``.
+    /// When `nil`, program reads/writes are denied and user pastes are allowed.
     public var onClipboardConfirmationRequest: ((TerminalClipboardConfirmationRequest) -> Void)?
 
-    /// Host hook for the link under the pointer: the URL Ghostty reports as
-    /// a pointer comes to rest on a highlighted link (with the link
-    /// modifier held, Cmd by default), and nil as it leaves. An OSC 8
-    /// hyperlink reports its URI, whatever text it shows. Called as Ghostty
-    /// reports it, so a host that moves the pointer with
-    /// ``sendMousePos(x:y:modifiers:)`` on the main thread hears about the
-    /// link there before the call returns. Ghostty reports a matched URL
-    /// only while `link-previews` allows it, which by default it does.
-    ///
-    /// Ghostty calls this while it works on the surface. Keep what the
-    /// closure does to the URL it was given; to read the surface back
-    /// (its selection, its text), wait for the next main-queue turn.
+    /// Host hook for the hovered link URL (or `nil` on leave). Called synchronously
+    /// while Ghostty works on the surface; defer any surface readback to the next turn.
     public var onHoverLink: ((String?) -> Void)?
 
-    /// Host hook for an activated link (cmd-click). Return `true` when the
-    /// host opened it, `false` to leave it to Ghostty's own opener. On
-    /// macOS that opener refuses every link found in the terminal, a URL
-    /// detected in the text (`.unknown`) as much as an OSC 8 hyperlink
-    /// (`.osc8`): Ghostty's own app checks those before it opens them, and
-    /// the fallback will not skip that check. It opens only the files
-    /// Ghostty writes itself (`.text`, `.html`), and on iOS nothing. A host
-    /// that wants links to open sets this and applies its own policy. While
-    /// it is `nil`, every link goes to Ghostty's opener.
+    /// Host hook for an activated link (cmd-click). Return `true` when handled,
+    /// `false` to fall back to Ghostty's opener.
     public var onOpenURL: ((_ url: String, _ kind: TerminalOpenURLKind) -> Bool)?
 
-    /// Host hook for Ghostty's scrollback search. The search is driven
-    /// with binding actions on the surface — `search:<needle>` (an empty
-    /// needle stops it), `navigate_search:next` / `:previous`,
-    /// `end_search`, `start_search`, `search_selection` — and everything it
-    /// reports arrives here (``TerminalSearchEvent``). Each report is
-    /// passed on as it comes, one call per report and in order, never
-    /// coalesced: a count or selection can still belong to the previous
-    /// needle after a new `search:`, and a host that matches them up needs
-    /// every one. Counts come from Ghostty's search thread, so they arrive
-    /// on a later main-queue turn than the action that started the search.
+    /// Host hook for Ghostty's scrollback search events, delivered in order and
+    /// never coalesced.
     public var onSearch: ((TerminalSearchEvent) -> Void)?
 
-    /// Hands keyboard focus to the attached terminal view, imperatively.
-    ///
-    /// The SwiftUI `terminalFocused` bridge is best-effort: with no native
-    /// focusable view anchoring the `FocusState`, SwiftUI's focus system can
-    /// reset the state to nil before the bridge acts on it, leaving the
-    /// previously focused surface holding first responder — and eating every
-    /// hardware key. Hosts that must move focus deterministically (switching
-    /// tabs, dismissing a cover) call this; a request that lands before the
-    /// view is in a window replays once it attaches.
+    /// Hands keyboard focus to the attached terminal view imperatively; replays on
+    /// window attach if called before the view is in a window.
     public func requestFocus() {
         pendingFocusRequest = true
-        // Hop the runloop: hosts call this from SwiftUI `onChange`, and the
-        // first-responder dance writes focus state that must not mutate
-        // SwiftUI state mid-update.
+        // Hop the runloop so SwiftUI `onChange` callers do not mutate focus mid-update.
         DispatchQueue.main.async { [weak self] in
             self?.replayPendingFocusIfNeeded()
         }
     }
 
     func replayPendingFocusIfNeeded() {
-        guard pendingFocusRequest else { return }
-        guard let view = attachedView, view.acquireProgrammaticFocus() else {
+        guard pendingFocusRequest, let view = attachedView, view.acquireProgrammaticFocus() else {
             return
         }
         pendingFocusRequest = false
     }
 
-    /// Pastes text into the attached surface. This is the text path: a
-    /// program that enabled bracketed paste receives it framed as a paste,
-    /// so a `\r` in it lands in the shell's edit line instead of running
-    /// it. Keystrokes — Enter, Tab, Ctrl+C — go through ``sendKey(_:)``.
+    /// Pastes text into the attached surface (bracketed paste text path).
     @discardableResult
     public func paste(text: String) -> Bool {
-        guard let surface else {
-            TerminalDebugLog.log(.input, "view state paste ignored: missing surface")
-            return false
-        }
-        return surface.paste(text: text)
+        withSurface("paste") { $0.paste(text: text) }
     }
 
-    /// Pastes text into the attached surface through paste protection — see
-    /// ``TerminalSurface/pasteWithProtection(text:)``. Unsafe text waits for
-    /// ``onClipboardConfirmationRequest``.
+    /// Pastes text through paste protection — see ``TerminalSurface/pasteWithProtection(text:)``.
     @discardableResult
     public func pasteWithProtection(text: String) -> Bool {
-        guard let surface else {
-            TerminalDebugLog.log(.input, "view state protected paste ignored: missing surface")
-            return false
-        }
-        return surface.pasteWithProtection(text: text)
+        withSurface("protected paste") { $0.pasteWithProtection(text: text) }
     }
 
-    /// Presses and releases a key on the attached surface, as if typed on a
-    /// hardware keyboard — see ``TerminalSurface/sendKey(_:)``.
+    /// Presses and releases a key on the attached surface — see ``TerminalSurface/sendKey(_:)``.
     @discardableResult
     public func sendKey(_ press: TerminalKeyPress) -> Bool {
-        guard let surface else {
-            TerminalDebugLog.log(.input, "view state key ignored: missing surface")
-            return false
-        }
-        return surface.sendKey(press)
+        withSurface("key") { $0.sendKey(press) }
     }
 
-    /// ``sendKey(_:)`` for a key and its modifiers: `sendKey(.enter)`,
-    /// `sendKey(.c, modifiers: .ctrl)`.
+    /// ``sendKey(_:)`` for a key and its modifiers.
     @discardableResult
     public func sendKey(_ key: TerminalKey, modifiers: TerminalInputModifiers = []) -> Bool {
         sendKey(TerminalKeyPress(key, modifiers: modifiers))
@@ -213,10 +133,7 @@ public final class TerminalViewState: ObservableObject {
         surface?.performBindingAction(action) ?? false
     }
 
-    /// Jump the viewport by a number of shell prompts.
-    ///
-    /// Negative offsets move toward older prompts and positive offsets move
-    /// toward newer prompts. Prompt navigation requires shell integration.
+    /// Jump the viewport by a number of shell prompts (negative = older, positive = newer).
     @discardableResult
     public func jumpToPrompt(by offset: Int16) -> Bool {
         surface?.jumpToPrompt(by: offset) ?? false
@@ -229,22 +146,12 @@ public final class TerminalViewState: ObservableObject {
     }
 
     /// Whether the application currently owns the mouse (DEC 1000/1002/1003).
-    public var isMouseCaptured: Bool {
-        surface?.isMouseCaptured ?? false
-    }
+    public var isMouseCaptured: Bool { surface?.isMouseCaptured ?? false }
 
-    /// Where the selection lies on screen, nil when there is none or none
-    /// of it is in view. See ``TerminalSurface/selectionRegion()``; the
-    /// views add the point-to-cell test (`selectionContains(_:)`).
-    public var selectionRegion: TerminalSelectionRegion? {
-        surface?.selectionRegion()
-    }
+    /// Where the selection lies on screen, or `nil` when none is in view.
+    public var selectionRegion: TerminalSelectionRegion? { surface?.selectionRegion() }
 
-    public func sendMousePos(
-        x: Double,
-        y: Double,
-        modifiers: TerminalInputModifiers = [],
-    ) {
+    public func sendMousePos(x: Double, y: Double, modifiers: TerminalInputModifiers = []) {
         surface?.sendMousePos(x: x, y: y, modifiers: modifiers)
     }
 
@@ -254,11 +161,7 @@ public final class TerminalViewState: ObservableObject {
         button: ghostty_input_mouse_button_e,
         modifiers: TerminalInputModifiers = [],
     ) -> Bool {
-        surface?.sendMouseButton(
-            state: state,
-            button: button,
-            modifiers: modifiers,
-        ) ?? false
+        surface?.sendMouseButton(state: state, button: button, modifiers: modifiers) ?? false
     }
 
     public func sendMouseScroll(
@@ -274,11 +177,7 @@ public final class TerminalViewState: ObservableObject {
     }
 
     public convenience init(configFilePath: String?) {
-        if let configFilePath {
-            self.init(configSource: .file(configFilePath))
-        } else {
-            self.init(configSource: .none)
-        }
+        self.init(configSource: configFilePath.map(TerminalController.ConfigSource.file) ?? .none)
     }
 
     public convenience init(
@@ -305,21 +204,51 @@ public final class TerminalViewState: ObservableObject {
         controller.removeConfigObserver(ObjectIdentifier(self))
     }
 
-    // MARK: - Forwarded from Controller (single source of truth)
+    // MARK: - Forwarded from Controller
 
-    public var renderedConfig: String {
-        controller.renderedConfig
+    public var renderedConfig: String { controller.renderedConfig }
+    public var effectiveColorScheme: TerminalColorScheme { controller.effectiveColorScheme }
+    public var theme: TerminalTheme { controller.theme }
+    public var terminalConfiguration: TerminalConfiguration { controller.terminalConfiguration }
+
+    // MARK: - Mutations
+
+    public func adopt(colorScheme: ColorScheme) {
+        adopt(terminalColorScheme: TerminalColorScheme(colorScheme))
     }
 
-    public var effectiveColorScheme: TerminalColorScheme {
-        controller.effectiveColorScheme
+    public func adopt(terminalColorScheme colorScheme: TerminalColorScheme) {
+        guard colorScheme != controller.effectiveColorScheme else { return }
+        _ = applyControllerMutation { controller.setColorScheme(colorScheme, willChange: $0) }
     }
 
-    public var theme: TerminalTheme {
-        controller.theme
+    @discardableResult
+    public func setTheme(_ theme: TerminalTheme) -> Bool {
+        applyControllerMutation { controller.setTheme(theme, willChange: $0) }
     }
 
-    public var terminalConfiguration: TerminalConfiguration {
-        controller.terminalConfiguration
+    @discardableResult
+    public func setTerminalConfiguration(_ terminalConfiguration: TerminalConfiguration) -> Bool {
+        applyControllerMutation { controller.setTerminalConfiguration(terminalConfiguration, willChange: $0) }
+    }
+
+    func publishBackgroundColor() {
+        let color = programBackgroundColor ?? controller.backgroundColor
+        guard backgroundColor != color else { return }
+        backgroundColor = color
+    }
+
+    private func withSurface(_ label: String, _ action: (TerminalSurface) -> Bool) -> Bool {
+        guard let surface else {
+            TerminalDebugLog.log(.input, "view state \(label) ignored: missing surface")
+            return false
+        }
+        return action(surface)
+    }
+
+    private func applyControllerMutation(_ mutate: (@escaping () -> Void) -> Bool) -> Bool {
+        let changed = mutate { self.objectWillChange.send() }
+        publishBackgroundColor()
+        return changed
     }
 }

@@ -7,10 +7,18 @@
 
 #if !canImport(UIKit) && canImport(AppKit)
     import AppKit
+    import Foundation
+    import GhosttyKit
 
     extension AppTerminalView: @preconcurrency NSTextInputClient {
         open func insertText(_ string: Any, replacementRange _: NSRange) {
-            inputHandler?.inputMethodHandler?.insertText(string)
+            guard NSApp.currentEvent != nil, let text = plainString(from: string) else { return }
+            unmarkText()
+            if accumulatedTexts != nil {
+                accumulatedTexts?.append(text)
+            } else {
+                surface?.paste(text: text)
+            }
         }
 
         open func setMarkedText(
@@ -18,38 +26,42 @@
             selectedRange: NSRange,
             replacementRange _: NSRange,
         ) {
-            inputHandler?.inputMethodHandler?.setMarkedText(
-                string,
-                selectedRange: selectedRange,
-            )
+            guard let text = plainString(from: string) else { return }
+            markedTextState.setMarkedText(text, selectedRange: selectedRange)
+            if accumulatedTexts == nil {
+                syncPreedit()
+            }
         }
 
         open func unmarkText() {
-            inputHandler?.inputMethodHandler?.unmarkText()
+            guard markedTextState.hasMarkedText else { return }
+            markedTextState.clear()
+            syncPreedit()
         }
 
         open func selectedRange() -> NSRange {
-            inputHandler?.inputMethodHandler?.currentSelectedRange()
-                ?? NSRange(location: NSNotFound, length: 0)
+            markedTextState.currentSelectedRange
         }
 
         open func markedRange() -> NSRange {
-            inputHandler?.inputMethodHandler?.markedRange()
-                ?? NSRange(location: NSNotFound, length: 0)
+            markedTextState.markedRange
         }
 
         open func hasMarkedText() -> Bool {
-            inputHandler?.inputMethodHandler?.hasMarkedText ?? false
+            markedTextState.hasMarkedText
         }
 
         open func attributedSubstring(
             forProposedRange range: NSRange,
             actualRange: NSRangePointer?,
         ) -> NSAttributedString? {
-            inputHandler?.inputMethodHandler?.attributedSubstring(
-                forProposedRange: range,
-                actualRange: actualRange,
-            )
+            guard markedTextState.hasMarkedText else { return nil }
+            let length = markedTextState.documentLength
+            let location = min(max(range.location, 0), length)
+            let end = min(max(range.location + range.length, location), length)
+            let clampedRange = NSRange(location: location, length: end - location)
+            actualRange?.pointee = clampedRange
+            return markedTextState.text(in: clampedRange).map { NSAttributedString(string: $0) }
         }
 
         open func validAttributesForMarkedText() -> [NSAttributedString.Key] {
@@ -62,7 +74,7 @@
         ) -> NSRect {
             guard let surface else { return .zero }
 
-            // ghostty's ime point y is already the cell's bottom edge.
+            // Ghostty's IME point y is already the cell's bottom edge.
             let point = surface.imePoint()
             let viewRect = NSRect(
                 x: point.x,
@@ -72,12 +84,52 @@
             )
 
             guard let window else { return viewRect }
-            let windowRect = convert(viewRect, to: nil)
-            return window.convertToScreen(windowRect)
+            return window.convertToScreen(convert(viewRect, to: nil))
         }
 
         open func characterIndex(for _: NSPoint) -> Int {
             NSNotFound
+        }
+    }
+
+    extension AppTerminalView {
+        private func plainString(from string: Any) -> String? {
+            (string as? NSAttributedString)?.string ?? (string as? String)
+        }
+
+        func startCollectingText() {
+            accumulatedTexts = []
+        }
+
+        func finishCollectingText() -> [String]? {
+            defer { accumulatedTexts = nil }
+            guard let texts = accumulatedTexts, !texts.isEmpty else { return nil }
+            return texts
+        }
+
+        /// Commits an open composition on the key path; keycode 0xFFFF resolves
+        /// to `.unidentified` so Ghostty encodes from the text alone.
+        func commitMarkedText() {
+            guard let text = markedTextState.text else { return }
+            markedTextState.clear()
+            syncPreedit()
+
+            var event = ghostty_input_key_s()
+            event.action = GHOSTTY_ACTION_PRESS
+            event.keycode = 0xFFFF
+            event.unshifted_codepoint = text.unicodeScalars.first.map(\.value) ?? 0
+            text.withCString { ptr in
+                event.text = ptr
+                surface?.sendKeyEvent(event)
+            }
+        }
+
+        func syncPreedit(clearIfNeeded: Bool = true) {
+            guard let text = markedTextState.text else {
+                if clearIfNeeded { surface?.preedit("") }
+                return
+            }
+            surface?.preedit(text)
         }
     }
 #endif

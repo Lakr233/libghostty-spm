@@ -7,27 +7,28 @@
 
 #if !canImport(UIKit) && canImport(AppKit)
     import AppKit
+    import CoreGraphics
+    import Foundation
     import GhosttyKit
 
-    /// Cmd/Ctrl key-equivalent echo dedup state; behavior lives in +Input.
-    struct KeyEchoState {
-        var lastPerformKeyEvent: TimeInterval?
-    }
-
-    /// Mouse selection state; behavior lives in +Input.
     struct PointerSelectionState {
         var pendingSelectionMenuPoint: CGPoint?
     }
 
     extension AppTerminalView {
+        static let smoothScrollLiftDelay: TimeInterval = 0.08
+        /// Minimum speed (pt/s) considered moving on finger lift.
+        static let smoothScrollMovingSpeed: Double = 30
+
         override open func keyDown(with event: NSEvent) {
-            inputHandler?.handleKeyDown(with: event)
+            inputHandler.handleKeyDown(with: event)
         }
 
         override open func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard event.type == .keyDown else { return false }
-            guard window?.firstResponder === self else { return false }
-            guard let surface else { return false }
+            guard event.type == .keyDown,
+                  window?.firstResponder === self,
+                  let surface
+            else { return false }
 
             if keyIsBinding(event, on: surface) {
                 keyDown(with: event)
@@ -37,40 +38,27 @@
             let equivalent: String
             switch event.charactersIgnoringModifiers {
             case "\r":
-                guard event.modifierFlags.contains(.control) else {
-                    return false
-                }
+                guard event.modifierFlags.contains(.control) else { return false }
                 equivalent = "\r"
 
             case "/":
                 guard event.modifierFlags.contains(.control),
                       event.modifierFlags.isDisjoint(with: [.shift, .command, .option])
-                else {
-                    return false
-                }
+                else { return false }
                 equivalent = "_"
 
             default:
-                if event.timestamp == 0 {
+                if event.timestamp == 0 { return false }
+                if !event.modifierFlags.contains(.command), !event.modifierFlags.contains(.control) {
+                    lastPerformKeyEvent = nil
                     return false
                 }
-
-                if !event.modifierFlags.contains(.command),
-                   !event.modifierFlags.contains(.control)
-                {
-                    keyEcho.lastPerformKeyEvent = nil
-                    return false
-                }
-
-                if let last = keyEcho.lastPerformKeyEvent,
-                   last == event.timestamp
-                {
-                    keyEcho.lastPerformKeyEvent = nil
+                if lastPerformKeyEvent == event.timestamp {
+                    lastPerformKeyEvent = nil
                     equivalent = event.characters ?? ""
                     break
                 }
-
-                keyEcho.lastPerformKeyEvent = event.timestamp
+                lastPerformKeyEvent = event.timestamp
                 return false
             }
 
@@ -85,32 +73,29 @@
                 charactersIgnoringModifiers: equivalent,
                 isARepeat: event.isARepeat,
                 keyCode: event.keyCode,
-            ) else {
-                return false
-            }
+            ) else { return false }
 
             keyDown(with: translatedEvent)
             return true
         }
 
         override open func keyUp(with event: NSEvent) {
-            inputHandler?.handleKeyUp(with: event)
+            inputHandler.handleKeyUp(with: event)
         }
 
         override open func flagsChanged(with event: NSEvent) {
-            inputHandler?.handleFlagsChanged(with: event)
+            inputHandler.handleFlagsChanged(with: event)
         }
 
-        override open func doCommand(by selector: Selector) {
-            if let last = keyEcho.lastPerformKeyEvent,
+        override open func doCommand(by _: Selector) {
+            if let last = lastPerformKeyEvent,
                let current = NSApp.currentEvent,
                last == current.timestamp
             {
                 NSApp.sendEvent(current)
                 return
             }
-
-            inputHandler?.recordInterpretedCommand(selector)
+            inputHandler.didInterpretCommand = true
         }
 
         @IBAction open func copy(_: Any?) {
@@ -131,9 +116,15 @@
             _ = surface?.performBindingAction("select_all")
         }
 
-        func mousePoint(from event: NSEvent) -> (x: CGFloat, y: CGFloat) {
-            let point = surfacePoint(convert(event.locationInWindow, from: nil))
-            return (point.x, point.y)
+        /// The surface's top-left origin, as `mousePoint(from:)` sends it:
+        /// with the part of a row a viewport resting between rows is drawn
+        /// above the engine's rows (`pointerRowOffset`).
+        func surfacePoint(_ point: NSPoint) -> CGPoint {
+            CGPoint(x: point.x, y: bounds.height - point.y + pointerRowOffset)
+        }
+
+        func mousePoint(from event: NSEvent) -> CGPoint {
+            surfacePoint(convert(event.locationInWindow, from: nil))
         }
 
         /// `TerminalSurfaceCoordinator.pointerRowOffsetPixels`, in points.
@@ -143,111 +134,99 @@
             return CGFloat(pixels) / (window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         }
 
-        override open func mouseDown(with event: NSEvent) {
-            window?.makeFirstResponder(self)
-            // Hit testing counts whole rows: a viewport smooth scrolling
-            // left between two is brought to one before the click lands.
-            core.settleScrollForPointer()
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            pointer.pendingSelectionMenuPoint = nil
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
+        private func sendMouseButton(
+            _ button: ghostty_input_mouse_button_e,
+            pressed: Bool,
+            event: NSEvent,
+        ) {
+            if pressed {
+                window?.makeFirstResponder(self)
+                // Settle fractional smooth-scroll offset before hit testing.
+                core.settleScrollForPointer()
+                if button == GHOSTTY_MOUSE_LEFT {
+                    pointer.pendingSelectionMenuPoint = nil
+                }
+            }
+            let point = mousePoint(from: event)
+            let mods = TerminalInputModifiers(from: event.modifierFlags).ghosttyMods
+            surface?.sendMousePos(x: point.x, y: point.y, mods: mods)
             surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_PRESS,
-                button: GHOSTTY_MOUSE_LEFT,
-                mods: mods.ghosttyMods,
+                state: pressed ? GHOSTTY_MOUSE_PRESS : GHOSTTY_MOUSE_RELEASE,
+                button: button,
+                mods: mods,
             )
         }
 
-        override open func mouseUp(with event: NSEvent) {
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
-            surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_RELEASE,
-                button: GHOSTTY_MOUSE_LEFT,
-                mods: mods.ghosttyMods,
-            )
-        }
-
-        override open func rightMouseDown(with event: NSEvent) {
+        func beginSecondaryPress(at point: CGPoint, mods: ghostty_input_mods_e) {
             window?.makeFirstResponder(self)
             core.settleScrollForPointer()
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
-            if let menuPoint = selectionMenuPoint(at: CGPoint(x: x, y: y)) {
+            surface?.sendMousePos(x: point.x, y: point.y, mods: mods)
+            if let menuPoint = selectionMenuPoint(at: point) {
                 pointer.pendingSelectionMenuPoint = menuPoint
                 return
             }
-            surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_PRESS,
-                button: GHOSTTY_MOUSE_RIGHT,
-                mods: mods.ghosttyMods,
+            surface?.sendMouseButton(state: GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_RIGHT, mods: mods)
+        }
+
+        func endSecondaryPress(at point: CGPoint, mods: ghostty_input_mods_e) -> Bool {
+            surface?.sendMousePos(x: point.x, y: point.y, mods: mods)
+            if pointer.pendingSelectionMenuPoint != nil {
+                pointer.pendingSelectionMenuPoint = nil
+                return true
+            }
+            surface?.sendMouseButton(state: GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_RIGHT, mods: mods)
+            return false
+        }
+
+        override open func mouseDown(with event: NSEvent) {
+            sendMouseButton(GHOSTTY_MOUSE_LEFT, pressed: true, event: event)
+        }
+
+        override open func mouseUp(with event: NSEvent) {
+            sendMouseButton(GHOSTTY_MOUSE_LEFT, pressed: false, event: event)
+        }
+
+        override open func rightMouseDown(with event: NSEvent) {
+            beginSecondaryPress(
+                at: mousePoint(from: event),
+                mods: TerminalInputModifiers(from: event.modifierFlags).ghosttyMods,
             )
         }
 
         override open func rightMouseUp(with event: NSEvent) {
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
-            if pointer.pendingSelectionMenuPoint != nil {
-                pointer.pendingSelectionMenuPoint = nil
-                showSelectionCopyMenu(with: event)
-                return
+            if endSecondaryPress(
+                at: mousePoint(from: event),
+                mods: TerminalInputModifiers(from: event.modifierFlags).ghosttyMods,
+            ) {
+                NSMenu.popUpContextMenu(selectionContextMenu(), with: event, for: self)
             }
-            surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_RELEASE,
-                button: GHOSTTY_MOUSE_RIGHT,
-                mods: mods.ghosttyMods,
-            )
         }
 
         override open func menu(for event: NSEvent) -> NSMenu? {
-            let (x, y) = mousePoint(from: event)
-            guard selectionMenuPoint(at: CGPoint(x: x, y: y)) != nil else {
-                return super.menu(for: event)
-            }
-            return selectionContextMenu()
+            selectionMenuPoint(at: mousePoint(from: event)) != nil
+                ? selectionContextMenu()
+                : super.menu(for: event)
         }
 
         override open func otherMouseDown(with event: NSEvent) {
-            window?.makeFirstResponder(self)
-            core.settleScrollForPointer()
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
-            surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_PRESS,
-                button: GHOSTTY_MOUSE_MIDDLE,
-                mods: mods.ghosttyMods,
-            )
+            sendMouseButton(GHOSTTY_MOUSE_MIDDLE, pressed: true, event: event)
         }
 
         override open func otherMouseUp(with event: NSEvent) {
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
-            surface?.sendMouseButton(
-                state: GHOSTTY_MOUSE_RELEASE,
-                button: GHOSTTY_MOUSE_MIDDLE,
-                mods: mods.ghosttyMods,
-            )
+            sendMouseButton(GHOSTTY_MOUSE_MIDDLE, pressed: false, event: event)
         }
 
         override open func mouseMoved(with event: NSEvent) {
-            let (x, y) = mousePoint(from: event)
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: x, y: y, mods: mods.ghosttyMods)
+            let point = mousePoint(from: event)
+            let mods = TerminalInputModifiers(from: event.modifierFlags).ghosttyMods
+            surface?.sendMousePos(x: point.x, y: point.y, mods: mods)
         }
 
-        /// ghostty clears link hover only on a negative position; the
-        /// tracking area stops delivering mouseMoved outside the view. Skipped
-        /// during a drag, where mouseDragged keeps reporting real positions.
+        /// Ghostty clears link hover only on a negative position; skipped mid-drag.
         override open func mouseExited(with event: NSEvent) {
             guard NSEvent.pressedMouseButtons == 0 else { return }
-            let mods = TerminalInputModifiers(from: event.modifierFlags)
-            surface?.sendMousePos(x: -1, y: -1, mods: mods.ghosttyMods)
+            let mods = TerminalInputModifiers(from: event.modifierFlags).ghosttyMods
+            surface?.sendMousePos(x: -1, y: -1, mods: mods)
         }
 
         override open func mouseDragged(with event: NSEvent) {
@@ -269,9 +248,7 @@
                 precision: event.hasPreciseScrollingDeltas,
                 momentum: TerminalScrollModifiers.momentumFrom(phase: event.momentumPhase),
             )
-            // A precise delta is in view points and Ghostty reads it as
-            // pixels (`TerminalScrollDistance`). A wheel notch is a line
-            // count and takes no scale.
+            // Precise deltas are points (Ghostty expects pixels); wheel notches are unscaled lines.
             var delta = CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
             if event.hasPreciseScrollingDeltas {
                 delta = TerminalScrollDistance.scrollPixels(
@@ -279,26 +256,39 @@
                     displayScale: CGFloat(currentScaleFactor()),
                 )
             }
-            surface?.sendMouseScroll(
-                x: Double(delta.x),
-                y: Double(delta.y),
-                mods: scrollMods.rawValue,
-            )
+            surface?.sendMouseScroll(x: Double(delta.x), y: Double(delta.y), mods: scrollMods.rawValue)
         }
 
-        private func showSelectionCopyMenu(with event: NSEvent) {
-            let menu = selectionContextMenu()
-            NSMenu.popUpContextMenu(menu, with: event, for: self)
-        }
-
-        private func keyIsBinding(
-            _ event: NSEvent,
-            on surface: TerminalSurface,
-        ) -> Bool {
-            guard let rawSurface = surface.rawValue else {
-                return false
+        func smoothScrollWillScroll(_ event: NSEvent) {
+            guard event.hasPreciseScrollingDeltas else { return }
+            if !event.phase.isDisjoint(with: [.mayBegin, .began]) {
+                core.scrollSettler.touchDown(moving: smoothScrollIsMoving)
             }
+            let gesture: NSEvent.Phase = [.mayBegin, .began, .changed, .stationary]
+            if !event.phase.isDisjoint(with: gesture) || !event.momentumPhase.isDisjoint(with: [.began, .changed]) {
+                core.scrollSettler.hold()
+            }
+        }
 
+        func smoothScrollDidScroll(_ event: NSEvent) {
+            guard event.hasPreciseScrollingDeltas else { return }
+            let settler = core.scrollSettler
+            if !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) {
+                settler.release(followingTravel: true)
+            } else if event.phase.contains(.ended) {
+                let moving = smoothScrollIsMoving
+                settler.release(after: moving ? 0 : Self.smoothScrollLiftDelay, followingTravel: moving)
+            } else if event.phase.contains(.cancelled) {
+                settler.release(followingTravel: settler.touchFollowsTravel || smoothScrollIsMoving)
+            }
+        }
+
+        private var smoothScrollIsMoving: Bool {
+            abs(core.scrollSettler.velocity()) >= Self.smoothScrollMovingSpeed * currentScaleFactor()
+        }
+
+        private func keyIsBinding(_ event: NSEvent, on surface: TerminalSurface) -> Bool {
+            guard let rawSurface = surface.rawValue else { return false }
             var keyEvent = event.buildKeyInput(action: GHOSTTY_ACTION_PRESS)
             var bindingFlags = ghostty_binding_flags_e(rawValue: 0)
             let text = event.characters ?? ""

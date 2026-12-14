@@ -7,10 +7,8 @@ import Foundation
 import GhosttyKit
 
 extension TerminalController {
-    /// Generated config files belong to the host app. Hosts may remove this
-    /// directory before creating any controllers and when terminating, so a
-    /// forced exit does not leave files behind indefinitely. Never clear it
-    /// while controllers are in use. User-supplied config files live elsewhere.
+    /// Directory for generated config files. Hosts may clear it before creating
+    /// controllers or on termination, never while controllers are in use.
     public static var managedConfigDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent(
             Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
@@ -20,20 +18,15 @@ extension TerminalController {
 
     @discardableResult
     public func updateConfigSource(_ source: ConfigSource) -> Bool {
-        // No same-source short-circuit: a host re-giving `.file(path)` is
-        // asking for the file to be read again.
-        switch Self.prepareConfig(source: source) {
-        case let .success(value):
-            // The new source becomes the base, the same way init loads
-            // it: applied bare, then theme and overrides on top.
-            applyPreparedConfigToRuntime(value, source: source)
+        // No same-source short-circuit: re-passing `.file(path)` reloads the file.
+        do {
+            let prepared = try Self.prepareConfig(source: source)
+            applyPreparedConfigToRuntime(prepared, source: source)
             baseConfigSource = source
-            baseConfigTemplate = value.renderedContents
+            baseConfigTemplate = prepared.renderedContents
             return reconfigure()
-
-        case let .failure(issue):
-            lastConfigurationIssue = issue.description
-            Self.reportConfigurationIssue(issue.description)
+        } catch {
+            recordConfigurationIssue(error)
             return false
         }
     }
@@ -43,26 +36,22 @@ extension TerminalController {
         willChange: (() -> Void)?,
         applyState: () -> Void = {},
     ) -> Bool {
-        guard resolved.source != configSource else {
+        guard resolved.source != currentConfigSource else {
             // ObservableObject subscribers expect will-change semantics.
             willChange?()
             applyState()
-            renderedConfigContents = resolved.contents
+            renderedConfig = resolved.contents
             return true
         }
 
-        switch Self.prepareConfig(source: resolved.source) {
-        case let .success(prepared):
-            // Notify after validation succeeds, but before committed state
-            // changes become visible through computed TerminalViewState APIs.
+        do {
+            let prepared = try Self.prepareConfig(source: resolved.source)
             willChange?()
             applyState()
             applyPreparedConfigToRuntime(prepared, source: resolved.source)
             return true
-
-        case let .failure(issue):
-            lastConfigurationIssue = issue.description
-            Self.reportConfigurationIssue(issue.description)
+        } catch {
+            recordConfigurationIssue(error)
             return false
         }
     }
@@ -72,77 +61,46 @@ extension TerminalController {
         let previousManagedConfigURL = managedConfigURL
         let nextConfig = prepared.rawValue
 
-        // The controller takes the config first: each surface reports the
-        // reload from inside ghostty_app_update_config (CONFIG_CHANGE, on
-        // this thread), and the font-size tracking it triggers reads
-        // `configuredFontSize` back from here.
+        // Apply before notifying Ghostty: CONFIG_CHANGE reads `configuredFontSize` synchronously.
         applyPreparedConfig(prepared, source: source)
 
-        // Core's App.updateConfig hands the config to every surface the app
-        // owns, so a per-surface ghostty_surface_update_config here would
-        // apply it to each one a second time.
         if let app {
             ghostty_app_update_config(app, nextConfig)
         }
-
         if let previousConfig {
             ghostty_config_free(previousConfig)
         }
-
         if let previousManagedConfigURL, previousManagedConfigURL != managedConfigURL {
             try? FileManager.default.removeItem(at: previousManagedConfigURL)
         }
     }
 
     func applyInitialConfig(source: ConfigSource) {
-        switch Self.prepareConfig(source: source) {
-        case let .success(prepared):
+        do {
+            let prepared = try Self.prepareConfig(source: source)
             applyPreparedConfig(prepared, source: source)
-
-        case let .failure(issue):
-            lastConfigurationIssue = issue.description
-            Self.reportConfigurationIssue(issue.description)
-
-            guard source != .none else { return }
-            guard case let .success(fallback) = Self.prepareConfig(source: ConfigSource.none) else {
+        } catch {
+            recordConfigurationIssue(error)
+            guard source != .none, let fallback = try? Self.prepareConfig(source: .none) else {
                 return
             }
             applyPreparedConfig(fallback, source: .none)
-            // The fallback loading is not the requested source loading.
-            lastConfigurationIssue = issue.description
+            // Keep the requested source's failure visible after fallback loads.
+            lastConfigurationIssue = error.description
         }
     }
 
     func createApp() {
         guard let cfg = config else { return }
 
-        let userdata = Unmanaged.passUnretained(self).toOpaque()
-
         var runtimeConfig = ghostty_runtime_config_s(
-            userdata: userdata,
+            userdata: Unmanaged.passUnretained(self).toOpaque(),
             supports_selection_clipboard: true,
             wakeup_cb: terminalControllerWakeupCallback,
-            action_cb: { app, target, action in
-                terminalControllerActionCallback(appPtr: app, target: target, action: action)
-            },
+            action_cb: terminalControllerActionCallback,
             read_clipboard_cb: terminalControllerReadClipboardCallback,
-            confirm_read_clipboard_cb: { userdata, confirm, state, request in
-                terminalControllerConfirmReadClipboardCallback(
-                    userdata: userdata,
-                    confirm: confirm,
-                    statePtr: state,
-                    request: request,
-                )
-            },
-            write_clipboard_cb: { userdata, clipboard, contents, count, confirm in
-                terminalControllerWriteClipboardCallback(
-                    userdata: userdata,
-                    clipboard: clipboard,
-                    contents: contents,
-                    contentsLen: count,
-                    confirm: confirm,
-                )
-            },
+            confirm_read_clipboard_cb: terminalControllerConfirmReadClipboardCallback,
+            write_clipboard_cb: terminalControllerWriteClipboardCallback,
             close_surface_cb: terminalControllerCloseSurfaceCallback,
         )
 
@@ -151,51 +109,43 @@ extension TerminalController {
 
     private static func prepareConfig(
         source: ConfigSource,
-    ) -> Result<PreparedConfig, ConfigurationIssue> {
+    ) throws(ConfigurationIssue) -> PreparedConfig {
         let resolvedContents: String
         let configPath: String
         let managedConfigURL: URL?
 
         switch source {
-        case .none:
-            resolvedContents = defaultRenderedConfig
-            switch writeManagedConfig(contents: resolvedContents) {
-            case let .success(url):
-                managedConfigURL = url
-                configPath = url.path
-            case let .failure(issue):
-                return .failure(issue)
+        case .none, .generated:
+            resolvedContents = if case let .generated(contents) = source {
+                contents
+            } else {
+                defaultRenderedConfig
             }
-
-        case let .generated(contents):
-            resolvedContents = contents
-            switch writeManagedConfig(contents: contents) {
-            case let .success(url):
-                managedConfigURL = url
-                configPath = url.path
-            case let .failure(issue):
-                return .failure(issue)
-            }
+            let url = try writeManagedConfig(contents: resolvedContents)
+            managedConfigURL = url
+            configPath = url.path
 
         case let .file(path):
-            // ghostty_config_load_file requires an absolute path: it takes
-            // dirname(path) as the base for relative includes, which is
-            // null for a bare filename.
+            // ghostty_config_load_file needs an absolute path for dirname()-based relative includes.
             let absolutePath = URL(fileURLWithPath: path).standardizedFileURL.path
             do {
                 resolvedContents = try String(contentsOfFile: absolutePath, encoding: .utf8)
             } catch {
-                return .failure(ConfigurationIssue("failed to load ghostty config template: \(error)"))
+                throw ConfigurationIssue(description: "failed to load ghostty config template: \(error)")
             }
             managedConfigURL = nil
             configPath = absolutePath
         }
 
-        guard let rawValue = ghostty_config_new() else {
-            if let managedConfigURL {
+        var committed = false
+        defer {
+            if !committed, let managedConfigURL {
                 try? FileManager.default.removeItem(at: managedConfigURL)
             }
-            return .failure(ConfigurationIssue("ghostty_config_new returned nil"))
+        }
+
+        guard let rawValue = ghostty_config_new() else {
+            throw ConfigurationIssue(description: "ghostty_config_new returned nil")
         }
 
         ghostty_config_load_file(rawValue, configPath)
@@ -204,24 +154,20 @@ extension TerminalController {
         let diagnostics = configDiagnostics(from: rawValue)
         guard diagnostics.isEmpty else {
             ghostty_config_free(rawValue)
-            if let managedConfigURL {
-                try? FileManager.default.removeItem(at: managedConfigURL)
-            }
-            return .failure(
-                ConfigurationIssue("ghostty config diagnostics: \(diagnostics.joined(separator: " | "))"),
+            throw ConfigurationIssue(
+                description: "ghostty config diagnostics: \(diagnostics.joined(separator: " | "))",
             )
         }
 
-        return .success(
-            PreparedConfig(
-                rawValue: rawValue,
-                managedConfigURL: managedConfigURL,
-                renderedContents: resolvedContents,
-            ),
+        committed = true
+        return PreparedConfig(
+            rawValue: rawValue,
+            managedConfigURL: managedConfigURL,
+            renderedContents: resolvedContents,
         )
     }
 
-    private static func writeManagedConfig(contents: String) -> Result<URL, ConfigurationIssue> {
+    private static func writeManagedConfig(contents: String) throws(ConfigurationIssue) -> URL {
         let directory = managedConfigDirectory
         let url = directory
             .appendingPathComponent("ghostty-config-\(UUID().uuidString)")
@@ -230,38 +176,33 @@ extension TerminalController {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try contents.write(to: url, atomically: true, encoding: .utf8)
-            return .success(url)
+            return url
         } catch {
-            return .failure(ConfigurationIssue("failed to write generated ghostty config: \(error)"))
+            throw ConfigurationIssue(description: "failed to write generated ghostty config: \(error)")
         }
     }
 
     private static func configDiagnostics(from config: ghostty_config_t) -> [String] {
         let count = ghostty_config_diagnostics_count(config)
         guard count > 0 else { return [] }
-
-        return (0 ..< count).compactMap { index in
-            let diagnostic = ghostty_config_get_diagnostic(config, index)
-            let messagePointer: UnsafePointer<CChar>? = diagnostic.message
-            guard let message = messagePointer else { return nil }
-            return String(cString: message)
-        }
+        return (0 ..< count).map { String(cString: ghostty_config_get_diagnostic(config, $0).message) }
     }
 
-    private static func reportConfigurationIssue(_ message: String) {
-        NSLog("GhosttyTerminal configuration issue: %@", message)
+    private func recordConfigurationIssue(_ issue: ConfigurationIssue) {
+        lastConfigurationIssue = issue.description
+        NSLog("GhosttyTerminal configuration issue: %@", issue.description)
     }
 
     private func applyPreparedConfig(_ prepared: PreparedConfig, source: ConfigSource) {
         config = prepared.rawValue
         managedConfigURL = prepared.managedConfigURL
-        renderedConfigContents = prepared.renderedContents
-        configSource = source
+        renderedConfig = prepared.renderedContents
+        currentConfigSource = source
         lastConfigurationIssue = nil
 
-        let key = "background"
+        let backgroundKey = "background"
         var background = ghostty_config_color_s()
-        _ = ghostty_config_get(prepared.rawValue, &background, key, UInt(key.utf8.count))
+        _ = ghostty_config_get(prepared.rawValue, &background, backgroundKey, UInt(backgroundKey.utf8.count))
         backgroundColor = TerminalColor(background)
 
         let fontSizeKey = "font-size"

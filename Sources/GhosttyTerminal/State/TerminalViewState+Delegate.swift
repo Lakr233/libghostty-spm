@@ -6,7 +6,40 @@
 //
 
 import Foundation
-import GhosttyKit
+
+/// State changes waiting for the main queue's next turn, bounded to the newest
+/// value per property while preserving first-arrival order across keys.
+struct TerminalPendingPublishes {
+    enum Key: Hashable {
+        case colorScheme, title, surfaceSize, focus, bell, desktopNotification
+        case workingDirectory, scrollbar, background, config, commandFinished, fontSize
+    }
+
+    typealias Apply = @MainActor (TerminalViewState) -> Void
+
+    private var order: [Key] = []
+    private var changes: [Key: Apply] = [:]
+    var bellRings = 0
+    var isFlushScheduled = false
+
+    mutating func set(_ key: Key, _ apply: @escaping Apply) {
+        if changes.updateValue(apply, forKey: key) == nil {
+            order.append(key)
+        }
+    }
+
+    mutating func take() -> [Apply] {
+        let taken = order.compactMap { changes[$0] }
+        order.removeAll(keepingCapacity: true)
+        changes.removeAll(keepingCapacity: true)
+        return taken
+    }
+
+    mutating func takeBellRings() -> Int {
+        defer { bellRings = 0 }
+        return bellRings
+    }
+}
 
 extension TerminalViewState:
     TerminalSurfaceTitleDelegate,
@@ -26,36 +59,15 @@ extension TerminalViewState:
     TerminalSurfaceHoverLinkDelegate,
     TerminalSurfaceSearchDelegate
 {
-    /// Applies a change to this state on the main queue's next turn.
+    /// Coalesces `@Published` state updates onto the main queue's next turn.
     ///
-    /// Every `@Published` property below goes through here, and the reason is
-    /// the same for all of them: SwiftUI runs a representable's
-    /// `layoutSubviews` — and the responder changes that layout provokes —
-    /// inside its own update pass. Publishing from there is what SwiftUI
-    /// reports as "Publishing changes from within view updates is not allowed,
-    /// this will cause undefined behavior", and the callbacks that can land
-    /// inside an update are not a fixed list: `terminalDidResize` and
-    /// `terminalDidChangeFocus` are the ones seen so far, but any of these can
-    /// be reached from a rebuild that a layout started. One rule for the whole
-    /// file is easier to keep true than a per-callback judgement that has to be
-    /// re-made every time one is added.
-    ///
-    /// The cost is one runloop turn on state a host only renders. Changes
-    /// collect in `pendingPublishes` and one block applies them all, newest
-    /// per `key` (``TerminalPendingPublishes`` has the flood that made that
-    /// necessary); different keys apply in the order they first arrived, and
-    /// `weak self` keeps a detached state from being resurrected by a change
-    /// nobody will see. The no-change checks run inside the closure, against
-    /// the value at apply time: a check made at call time sees the value
-    /// published before the turn, so it drops the second of X→Y→X and the
-    /// state ends at Y.
-    ///
-    /// The closures further down are deliberately *not* routed through this.
-    /// They are requests with an answer expected, not state: a clipboard
-    /// confirmation must reach its host while the request is still live, a
-    /// close must act before the surface goes, a host asking which link is
-    /// under a point needs the answer before its `sendMousePos` returns, and
-    /// whether Ghostty opens a URL itself is decided before the turn ends.
+    /// Layout, appearance, and rebuild callbacks can fire inside SwiftUI's update
+    /// pass, where publishing synchronously is disallowed. Keyed slots keep work
+    /// bounded under high-rate bursts (e.g., rapid OSC title changes), and equality
+    /// checks run at apply time so `X -> Y -> X` does not get stuck at `Y`.
+    /// Synchronous host requests and ordered event callbacks (`onClose`,
+    /// `onClipboardConfirmationRequest`, `onHoverLink`, `onOpenURL`, `onSearch`)
+    /// intentionally bypass this queue.
     func publishSoon(
         _ key: TerminalPendingPublishes.Key,
         _ apply: @escaping TerminalPendingPublishes.Apply,
@@ -68,8 +80,18 @@ extension TerminalViewState:
         }
     }
 
-    /// Takes the batch before applying it: a change that an applied one
-    /// provokes schedules the next turn's flush instead of joining this one.
+    private func publishSoon<Value: Equatable & Sendable>(
+        _ key: TerminalPendingPublishes.Key,
+        _ keyPath: ReferenceWritableKeyPath<TerminalViewState, Value>,
+        to value: Value,
+    ) {
+        nonisolated(unsafe) let keyPath = keyPath
+        publishSoon(key) {
+            guard $0[keyPath: keyPath] != value else { return }
+            $0[keyPath: keyPath] = value
+        }
+    }
+
     private func flushPendingPublishes() {
         pendingPublishes.isFlushScheduled = false
         for apply in pendingPublishes.take() {
@@ -77,37 +99,20 @@ extension TerminalViewState:
         }
     }
 
-    /// The platform view's appearance callbacks — window attach, trait and
-    /// effective-appearance changes — run inside SwiftUI's update pass like
-    /// layout does, and adopting a scheme publishes.
     func adoptSoon(terminalColorScheme colorScheme: TerminalColorScheme) {
         publishSoon(.colorScheme) { $0.adopt(terminalColorScheme: colorScheme) }
     }
 
     public func terminalDidChangeTitle(_ title: String) {
-        publishSoon(.title) {
-            guard $0.title != title else { return }
-            $0.title = title
-        }
+        publishSoon(.title, \.title, to: title)
     }
 
-    /// The metrics come from `synchronizeMetrics()`, which runs off the view's
-    /// layout — the callback that first showed the update-pass problem. The
-    /// turn of delay is invisible here in particular: the size had already
-    /// reached the engine before this was called (`synchronizeMetrics` says so
-    /// at length), so this notification only ever fed the host's own UI.
     public func terminalDidResize(_ size: TerminalGridMetrics) {
-        publishSoon(.surfaceSize) {
-            guard $0.surfaceSize != size else { return }
-            $0.surfaceSize = size
-        }
+        publishSoon(.surfaceSize, \.surfaceSize, to: size)
     }
 
     public func terminalDidChangeFocus(_ focused: Bool) {
-        publishSoon(.focus) {
-            guard $0.isFocused != focused else { return }
-            $0.isFocused = focused
-        }
+        publishSoon(.focus, \.isFocused, to: focused)
     }
 
     public func terminalDidClose(processAlive: Bool) {
@@ -115,7 +120,6 @@ extension TerminalViewState:
     }
 
     public func terminalDidRingBell() {
-        // The instant the bell rang, not the instant it was published.
         let at = Date()
         pendingPublishes.bellRings += 1
         publishSoon(.bell) {
@@ -134,17 +138,11 @@ extension TerminalViewState:
     }
 
     public func terminalDidChangeWorkingDirectory(_ path: String) {
-        publishSoon(.workingDirectory) {
-            guard $0.workingDirectory != path else { return }
-            $0.workingDirectory = path
-        }
+        publishSoon(.workingDirectory, \.workingDirectory, to: path)
     }
 
     public func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar) {
-        publishSoon(.scrollbar) {
-            guard $0.scrollbar != scrollbar else { return }
-            $0.scrollbar = scrollbar
-        }
+        publishSoon(.scrollbar, \.scrollbar, to: scrollbar)
     }
 
     public func terminalDidChangeColor(_ change: TerminalColorChange) {
@@ -157,10 +155,7 @@ extension TerminalViewState:
     }
 
     public func terminalDidChangeFontSize(_ fontSize: Float) {
-        publishSoon(.fontSize) {
-            guard $0.fontSize != fontSize else { return }
-            $0.fontSize = fontSize
-        }
+        publishSoon(.fontSize, \.fontSize, to: fontSize)
     }
 
     public func terminalDidFinishCommand(exitCode: Int?, durationNanos: UInt64) {
@@ -172,32 +167,21 @@ extension TerminalViewState:
 
     public func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
         guard let onClipboardConfirmationRequest else {
-            // No host UI to ask. A paste the user started is theirs to
-            // make — the host's Paste button always pasted before it ran
-            // through the binding, and dropping it silently is worse than
-            // what paste protection guards against. A program's own read or
-            // write of the clipboard stays denied.
+            // No host UI: allow user-initiated pastes, deny program reads/writes.
             request.respond(allow: request.kind == .paste)
             return
         }
         onClipboardConfirmationRequest(request)
     }
 
-    /// Not routed through `publishSoon`: a host that moved the pointer
-    /// itself reads the link before its `sendMousePos` returns.
     public func terminalDidUpdateHoverLink(_ url: String?) {
         onHoverLink?(url)
     }
 
-    /// Not routed through `publishSoon`: Ghostty waits for the answer.
     public func terminalShouldHandleOpenURL(_ url: String, kind: TerminalOpenURLKind) -> Bool {
         onOpenURL?(url, kind) ?? false
     }
 
-    /// The search reports below are not routed through `publishSoon`
-    /// either: they are events, not state. Coalesced newest-per-key, the nil
-    /// selection a restarted search reports would be lost behind the next
-    /// one, and the host could not tell the two searches apart.
     public func terminalDidStartSearch(needle: String?) {
         onSearch?(.started(needle: needle))
     }
@@ -219,9 +203,7 @@ extension TerminalViewState:
     }
 
     public func terminalDidDetachSurface() {
-        // Two views can report to one state while a SwiftUI swap keeps the
-        // outgoing one mounted; its teardown must not drop the replacement
-        // surface the incoming view attached. A freed surface reads nil.
+        // Outgoing view teardown must not clear a replacement surface attached by an incoming view.
         guard surface?.rawValue == nil else { return }
         surface = nil
         publishSoon(.background) {

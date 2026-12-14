@@ -35,69 +35,30 @@ public struct TerminalInputModifiers: OptionSet, Hashable, Sendable {
         ghostty_input_mods_e(rawValue)
     }
 
+    private static func mapping<F: OptionSet>(_ flags: F, _ pairs: [(F.Element, Self)]) -> Self {
+        pairs.reduce(into: []) { if flags.contains($1.0) { $0.insert($1.1) } }
+    }
+
     #if canImport(UIKit)
         public init(from flags: UIKeyModifierFlags) {
-            var mods = TerminalInputModifiers()
-            if flags.contains(.shift) {
-                mods.insert(.shift)
-            }
-            if flags.contains(.control) {
-                mods.insert(.ctrl)
-            }
-            if flags.contains(.alternate) {
-                mods.insert(.alt)
-            }
-            if flags.contains(.command) {
-                mods.insert(.super_)
-            }
-            if flags.contains(.alphaShift) {
-                mods.insert(.caps)
-            }
-            if flags.contains(.numericPad) {
-                mods.insert(.num)
-            }
-            self = mods
+            self = Self.mapping(flags, [
+                (.shift, .shift), (.control, .ctrl), (.alternate, .alt),
+                (.command, .super_), (.alphaShift, .caps), (.numericPad, .num),
+            ])
         }
 
     #elseif canImport(AppKit)
         public init(from flags: NSEvent.ModifierFlags) {
-            var mods = TerminalInputModifiers()
-            if flags.contains(.shift) {
-                mods.insert(.shift)
-            }
-            if flags.contains(.control) {
-                mods.insert(.ctrl)
-            }
-            if flags.contains(.option) {
-                mods.insert(.alt)
-            }
-            if flags.contains(.command) {
-                mods.insert(.super_)
-            }
-            if flags.contains(.capsLock) {
-                mods.insert(.caps)
-            }
-            if flags.contains(.numericPad) {
-                mods.insert(.num)
-            }
-            // Which side is held, as upstream's `ghosttyMods` reads it:
-            // `macos-option-as-alt = left` makes only the left Option an Alt
-            // and leaves the right one composing (ą on Polish Pro). Without
-            // the bit every Option read as the left one.
-            let raw = flags.rawValue
-            if raw & UInt(NX_DEVICERSHIFTKEYMASK) != 0 {
-                mods.insert(.shiftRight)
-            }
-            if raw & UInt(NX_DEVICERCTLKEYMASK) != 0 {
-                mods.insert(.ctrlRight)
-            }
-            if raw & UInt(NX_DEVICERALTKEYMASK) != 0 {
-                mods.insert(.altRight)
-            }
-            if raw & UInt(NX_DEVICERCMDKEYMASK) != 0 {
-                mods.insert(.superRight)
-            }
-            self = mods
+            self = Self.mapping(flags, [
+                (.shift, .shift), (.control, .ctrl), (.option, .alt),
+                (.command, .super_), (.capsLock, .caps), (.numericPad, .num),
+                // Right-side device masks matter for `macos-option-as-alt = left`
+                // so right Option keeps composing instead of reading as left Option.
+                (.init(rawValue: UInt(NX_DEVICERSHIFTKEYMASK)), .shiftRight),
+                (.init(rawValue: UInt(NX_DEVICERCTLKEYMASK)), .ctrlRight),
+                (.init(rawValue: UInt(NX_DEVICERALTKEYMASK)), .altRight),
+                (.init(rawValue: UInt(NX_DEVICERCMDKEYMASK)), .superRight),
+            ])
         }
     #endif
 }

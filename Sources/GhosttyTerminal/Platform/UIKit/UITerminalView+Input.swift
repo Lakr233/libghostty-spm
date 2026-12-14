@@ -13,9 +13,6 @@
         @discardableResult
         func sendInputKey(_ press: TerminalKeyPress) -> Bool {
             guard press.key.hasPlatformKeycode else { return false }
-            // A key command (Ctrl+C, Escape) is a key going down that
-            // `pressesBegan` never saw; like any other, it ends the repeat
-            // of a key still held.
             stopKeyRepeat()
             let handled = press.withKeyEvent(action: GHOSTTY_ACTION_PRESS) {
                 sendInputKeyEvent($0, committingMarkedText: true)
@@ -24,9 +21,7 @@
             return handled
         }
 
-        /// All view-owned key paths meet here after duplicate suppression and
-        /// modifier resolution. The inline range belongs to the view, so Copy
-        /// must read it before ordinary input dismisses it.
+        /// All view-owned key paths meet here after duplicate suppression and modifier resolution.
         @discardableResult
         func sendInputKeyEvent(
             _ event: ghostty_input_key_s,
@@ -48,22 +43,13 @@
                 && !modifiers.isDisjoint(with: [.super_, .superRight])
                 && modifiers.isDisjoint(with: [.ctrl, .ctrlRight, .alt, .altRight, .shift, .shiftRight])
                 && (event.unshifted_codepoint == 99 || event.unshifted_codepoint == 67)
-            // ⌘C over Ghostty's own selection (a pointer drag) copies the way
-            // every other copy does (`TerminalCopyText`) rather than through
-            // Ghostty's binding, which trims only trailing spaces.
-            if copy, touchSelection.range == nil, surface.hasSelection() {
+            if copy, touchSelection.range != nil || surface.hasSelection() {
                 _ = copySelectedTextToPasteboard()
                 hardwareKeyboard.touchCopyKeycodes.insert(event.keycode)
                 return true
             }
 
             if usesInlineTextSelection, isPress {
-                if touchSelection.range != nil, copy {
-                    _ = copyTouchSelection()
-                    hardwareKeyboard.touchCopyKeycodes.insert(event.keycode)
-                    return true
-                }
-
                 let key = TerminalHardwareKeyRouter.ghosttyKey(
                     forAppKitKeyCode: UInt16(clamping: event.keycode),
                 )

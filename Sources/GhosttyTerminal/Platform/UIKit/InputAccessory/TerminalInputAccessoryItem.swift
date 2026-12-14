@@ -1,11 +1,44 @@
 //
-//  TerminalInputBarKey.swift
+//  TerminalInputAccessoryItem.swift
 //  libghostty-spm
 //
 
 #if canImport(UIKit)
     #if !targetEnvironment(macCatalyst)
         import UIKit
+
+        /// How the accessory bar draws a text key, apart from what it sends.
+        public enum TerminalInputAccessoryItemPresentation: Equatable, Sendable {
+            /// A label on one line, in a capsule that widens to fit it.
+            case text(String)
+            /// A picture filling a round button, cropped to the circle; an SF
+            /// Symbol image is a glyph instead, centered like the built-in
+            /// keys' and tinted with the bar's foreground.
+            /// `accessibilityLabel` names the key; without one the key's text
+            /// does.
+            case image(UIImage, accessibilityLabel: String? = nil)
+        }
+
+        public struct TerminalInputAccessoryStyle: Sendable {
+            public var regularBackground: UIColor
+            public var regularForeground: UIColor
+            public var activeBackground: UIColor
+            public var activeForeground: UIColor
+
+            public init(
+                regularBackground: UIColor = UIColor.systemGray5.withAlphaComponent(0.92),
+                regularForeground: UIColor = .label,
+                activeBackground: UIColor = .systemBlue,
+                activeForeground: UIColor = .white,
+            ) {
+                self.regularBackground = regularBackground
+                self.regularForeground = regularForeground
+                self.activeBackground = activeBackground
+                self.activeForeground = activeForeground
+            }
+
+            public static let `default` = TerminalInputAccessoryStyle()
+        }
 
         public enum TerminalInputAccessoryItem: Equatable, Sendable {
             case esc
@@ -126,17 +159,6 @@
                 .symbol("\""),
                 .paste,
             ]
-        }
-
-        enum TerminalInputBarKey {
-            case esc
-            case tab
-            case arrowLeft
-            case arrowUp
-            case arrowDown
-            case arrowRight
-            case symbol(String)
-            case paste
         }
     #endif
 #endif

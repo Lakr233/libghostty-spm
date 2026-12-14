@@ -74,22 +74,13 @@ struct TerminalPointerPolicyTests {
     }
 
     @Test
-    func `a second press is ignored until release`() {
+    func `a second press is ignored until finish`() {
         var session = TerminalPointerButtonSession()
         #expect(session.press(GHOSTTY_MOUSE_LEFT) == GHOSTTY_MOUSE_LEFT)
         #expect(session.press(GHOSTTY_MOUSE_RIGHT) == nil)
         #expect(session.reported == GHOSTTY_MOUSE_LEFT)
-        #expect(session.release(GHOSTTY_MOUSE_LEFT) == GHOSTTY_MOUSE_LEFT)
-        #expect(session.press(GHOSTTY_MOUSE_RIGHT) == GHOSTTY_MOUSE_RIGHT)
-    }
-
-    @Test
-    func `release of a different button is ignored`() {
-        var session = TerminalPointerButtonSession()
-        #expect(session.press(GHOSTTY_MOUSE_LEFT) == GHOSTTY_MOUSE_LEFT)
-        #expect(session.release(GHOSTTY_MOUSE_RIGHT) == nil)
-        #expect(session.reported == GHOSTTY_MOUSE_LEFT)
         #expect(session.finish() == GHOSTTY_MOUSE_LEFT)
         #expect(session.finish() == nil)
+        #expect(session.press(GHOSTTY_MOUSE_RIGHT) == GHOSTTY_MOUSE_RIGHT)
     }
 }

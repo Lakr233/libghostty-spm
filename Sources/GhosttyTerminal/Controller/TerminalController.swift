@@ -8,19 +8,10 @@
 import Foundation
 import GhosttyKit
 
-#if canImport(UIKit)
-    import UIKit
-#elseif canImport(AppKit)
-    import AppKit
-#endif
-
-/// Manages the Ghostty app lifecycle, configuration loading, and surface
-/// creation.
+/// Manages the Ghostty app lifecycle, configuration loading, and surface creation.
 ///
-/// `TerminalController` is the **single source of truth** for terminal
-/// configuration, including the base config, per-session overrides, theme
-/// colors, and the active color scheme. When any of these change the
-/// controller re-resolves the effective config and pushes it to ghostty.
+/// Single source of truth for terminal configuration (base config, per-session
+/// overrides, theme colors, and active color scheme).
 @MainActor
 public final class TerminalController {
     struct PreparedConfig {
@@ -31,10 +22,6 @@ public final class TerminalController {
 
     struct ConfigurationIssue: Error, CustomStringConvertible {
         let description: String
-
-        init(_ description: String) {
-            self.description = description
-        }
     }
 
     public enum ConfigSource: Sendable, Hashable {
@@ -57,13 +44,12 @@ public final class TerminalController {
     nonisolated(unsafe) var app: ghostty_app_t?
     nonisolated(unsafe) var config: ghostty_config_t?
     var retainedBridges: [TerminalCallbackBridge] = []
-    var configSource: ConfigSource
     var managedConfigURL: URL?
-    var renderedConfigContents: String = TerminalController.defaultRenderedConfig
 
+    public internal(set) var currentConfigSource: ConfigSource
+    public internal(set) var renderedConfig: String = TerminalController.defaultRenderedConfig
     public internal(set) var lastConfigurationIssue: String?
-    /// One surface's interest in a wakeup. Every surface shares this
-    /// controller, so a single handler is not enough.
+
     struct WakeupObserver {
         let shouldProcess: () -> Bool
         let onWakeup: () -> Void
@@ -84,10 +70,6 @@ public final class TerminalController {
         wakeupObservers.removeValue(forKey: key)
     }
 
-    /// One state's interest in a new effective config. The config changes
-    /// through the controller as well as through a state — a platform view
-    /// whose delegate is not the state switches the color scheme here — and
-    /// several states can share one controller.
     private(set) var configObservers: [ObjectIdentifier: () -> Void] = [:]
 
     func addConfigObserver(_ key: ObjectIdentifier, onChange: @escaping () -> Void) {
@@ -100,8 +82,7 @@ public final class TerminalController {
 
     // MARK: - Config Resolution State
 
-    /// The base config before theme/colorScheme are applied: what actually
-    /// loaded, so `.none` after init fell back from a rejected file.
+    /// Base config before theme/colorScheme overrides; `.none` if init fell back from a rejected file.
     var baseConfigSource: ConfigSource = .none
     var baseConfigTemplate: String = ""
 
@@ -117,24 +98,8 @@ public final class TerminalController {
     /// The effective config's `background`.
     public internal(set) var backgroundColor = TerminalColor(red: 0x28, green: 0x2C, blue: 0x34)
 
-    /// The effective config's `font-size`: what a surface without its own
-    /// `TerminalSurfaceOptions.fontSize` starts at, and what Cmd+0
-    /// (`reset_font_size`) returns every surface to. Read back from Ghostty
-    /// rather than worked out here, because three layers can set it — a
-    /// config file, `TerminalConfiguration.default` (10 points on iOS and
-    /// Mac Catalyst, 14 elsewhere), and Ghostty's own per-OS default when
-    /// neither does. No surface exists before the first config loads.
+    /// Effective `font-size` read back from Ghostty (resolving config file, default, and OS fallback).
     var configuredFontSize: Float = 0
-
-    // MARK: - Public Accessors
-
-    public var currentConfigSource: ConfigSource {
-        configSource
-    }
-
-    public var renderedConfig: String {
-        renderedConfigContents
-    }
 
     // MARK: - Initializers
 
@@ -154,13 +119,7 @@ public final class TerminalController {
         )
     }
 
-    /// Creates a controller by composing additional commands on top of
-    /// the default configuration.
-    ///
-    ///     TerminalController {
-    ///         $0.withBackgroundOpacity(0)
-    ///         $0.withCustom("keybind", "super+k=text:\\x0c")
-    ///     }
+    /// Creates a controller by composing additional commands on top of the default configuration.
     public convenience init(
         theme: TerminalTheme = .default,
         configure: (inout TerminalConfiguration.Builder) -> Void,
@@ -179,11 +138,7 @@ public final class TerminalController {
         configFilePath: String?,
         theme: TerminalTheme = .default,
     ) {
-        guard let configFilePath else {
-            self.init(configSource: .none, theme: theme)
-            return
-        }
-        self.init(configSource: .file(configFilePath), theme: theme)
+        self.init(configSource: configFilePath.map(ConfigSource.file) ?? .none, theme: theme)
     }
 
     /// Low-level initialiser for full control over the config source.
@@ -196,18 +151,16 @@ public final class TerminalController {
 
         self.theme = theme
         self.terminalConfiguration = terminalConfiguration
-        self.configSource = configSource
+        currentConfigSource = configSource
 
-        // Load the base config (without theme) so ghostty validates it.
+        // Validate base config before layering theme/overrides on top.
         applyInitialConfig(source: configSource)
-        baseConfigSource = self.configSource
-        baseConfigTemplate = renderedConfigContents
+        baseConfigSource = currentConfigSource
+        baseConfigTemplate = renderedConfig
         let baseIssue = lastConfigurationIssue
 
-        // Now apply theme on top and push to ghostty.
         reconfigure()
-        // The theme pass loading does not make a rejected base config
-        // load; the fallback is what a host reads here after init.
+        // Keep a rejected base config issue visible after the theme pass succeeds.
         if let baseIssue {
             lastConfigurationIssue = baseIssue
         }
@@ -217,10 +170,6 @@ public final class TerminalController {
     // MARK: - Color Scheme
 
     /// Updates the active color scheme and reconfigures the terminal.
-    ///
-    /// Called by platform views when the OS appearance changes. This is
-    /// the only method views need to call — the controller handles all
-    /// config resolution internally.
     public func setColorScheme(_ scheme: TerminalColorScheme) {
         setColorScheme(scheme, willChange: nil)
     }
@@ -230,8 +179,7 @@ public final class TerminalController {
         _ scheme: TerminalColorScheme,
         willChange: (() -> Void)?,
     ) -> Bool {
-        let previous = effectiveColorScheme
-        guard scheme != previous else {
+        guard scheme != effectiveColorScheme else {
             if let app {
                 ghostty_app_set_color_scheme(app, scheme.ghosttyValue)
             }
@@ -250,7 +198,6 @@ public final class TerminalController {
         if let app {
             ghostty_app_set_color_scheme(app, scheme.ghosttyValue)
         }
-
         return true
     }
 
@@ -307,16 +254,6 @@ public final class TerminalController {
         applyResolvedConfig(resolveEffectiveConfig(), willChange: nil)
     }
 
-    private func resolveEffectiveConfig() -> (
-        source: ConfigSource, contents: String,
-    ) {
-        resolveEffectiveConfig(
-            theme: theme,
-            terminalConfiguration: terminalConfiguration,
-            colorScheme: effectiveColorScheme,
-        )
-    }
-
     private func resolveEffectiveConfig(
         theme: TerminalTheme? = nil,
         terminalConfiguration: TerminalConfiguration? = nil,
@@ -330,12 +267,38 @@ public final class TerminalController {
             return (baseConfigSource, baseConfigTemplate)
         }
 
-        let contents = GhosttyConfigRenderer.render(
+        let contents = Self.renderConfig(
             baseContents: baseConfigTemplate,
             configuration: nextTerminalConfiguration,
             theme: themeConfig,
         )
         return (.generated(contents), contents)
+    }
+
+    private static func renderConfig(
+        baseContents: String,
+        configuration: TerminalConfiguration,
+        theme: TerminalConfiguration,
+    ) -> String {
+        var sections: [String] = []
+
+        let normalizedBase = baseContents.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !normalizedBase.isEmpty {
+            sections.append(normalizedBase)
+        }
+
+        let configurationLines = configuration.commands.map(\.renderedLine)
+        if !configurationLines.isEmpty {
+            sections.append(configurationLines.joined(separator: "\n"))
+        }
+
+        let themeLines = theme.commands.map(\.renderedLine)
+        if !themeLines.isEmpty {
+            sections.append(themeLines.joined(separator: "\n"))
+        }
+
+        guard !sections.isEmpty else { return "" }
+        return sections.joined(separator: "\n") + "\n"
     }
 
     // MARK: - Tick
@@ -377,5 +340,24 @@ public final class TerminalController {
         if let managedConfigURL {
             try? FileManager.default.removeItem(at: managedConfigURL)
         }
+    }
+}
+
+/// Coalesces wakeup callbacks to at most one outstanding main-queue tick per controller.
+/// Cleared before the tick runs so a wakeup arriving mid-tick schedules the next one.
+final class TerminalWakeupGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isScheduled = false
+
+    func claim() -> Bool {
+        lock.withLock {
+            guard !isScheduled else { return false }
+            isScheduled = true
+            return true
+        }
+    }
+
+    func release() {
+        lock.withLock { isScheduled = false }
     }
 }

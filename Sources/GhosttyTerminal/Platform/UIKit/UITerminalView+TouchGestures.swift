@@ -5,11 +5,11 @@
 
 #if canImport(UIKit)
     #if !targetEnvironment(macCatalyst)
+        import CoreGraphics
+        import Foundation
         import UIKit
 
         extension UITerminalView {
-            /// Direct-touch grammar: single tap for selection dismissal/keyboard,
-            /// double tap for a word, triple tap for a row, long press for a word or the menu.
             func setupTouchSelectionGestures() {
                 for count in 1 ... 3 {
                     let tap = UITapGestureRecognizer(target: self, action: #selector(handleSelectionTap(_:)))
@@ -33,8 +33,6 @@
 
             @objc func handleSelectionTap(_ gesture: UITapGestureRecognizer) {
                 guard usesInlineTextSelection, gesture.state == .ended, surface != nil else { return }
-                // A tap that stopped a moving scroll leaves the viewport
-                // where it stopped, to be aligned in a moment, not at once.
                 var point = gesture.location(in: self)
                 if touchSelection.tapStopsMomentum {
                     stopMomentumScrolling(settle: .later)
@@ -53,35 +51,25 @@
                 case 2:
                     beginTouchSelection(at: point, selectAll: false)
                 default:
-                    if touchSelection.range != nil {
+                    if touchSelection.active != nil {
                         dismissTouchSelection()
                     } else if touchSelection.tapBeganWithMenu || isTouchMenuVisible {
-                        if #available(iOS 16.0, *) {
-                            selectionEditMenuInteraction.dismissMenu()
-                        } else {
-                            UIMenuController.shared.hideMenu()
-                        }
-                    } else {
-                        // Report the click before the keyboard changes the grid,
-                        // including while a TUI owns mouse input.
-                        if !sendTapClick(at: point) {
-                            toggleSoftwareKeyboard()
-                        }
+                        dismissEditMenu()
+                    } else if !sendTapClick(at: point) {
+                        toggleSoftwareKeyboard()
                     }
                 }
             }
 
-            /// Once selection is active, a one-finger pan extends around a fixed
-            /// endpoint; a two-finger pan remains available for local scrollback.
             func handleTouchSelectionPan(_ gesture: UIPanGestureRecognizer) {
-                guard let range = touchSelection.range, let grid = touchSelection.grid else { return }
+                guard let active = touchSelection.active else { return }
                 let point = gesture.location(in: self)
                 switch gesture.state {
                 case .began:
                     stopMomentumScrolling()
-                    if #available(iOS 16.0, *) {
-                        selectionEditMenuInteraction.dismissMenu()
-                    }
+                    dismissEditMenu()
+                    let grid = active.grid
+                    let range = active.range
                     let cell = grid.cell(at: point, viewportOffset: touchViewportOffset)
                     func near(_ endpoint: Int) -> Bool {
                         abs(cell % grid.columns - endpoint % grid.columns) < 3
@@ -92,20 +80,13 @@
                     } else if near(range.upperBound) {
                         range.lowerBound
                     } else {
-                        touchSelection.pivot?.lowerBound ?? range.lowerBound
+                        active.pivot?.lowerBound ?? range.lowerBound
                     }
-                    touchSelection.pivot = surface?.glyphCells(at: fixed, columns: grid.columns)
-                    touchSelection.endpoint = .end
+                    touchSelection.active?.pivot = surface?.glyphCells(at: fixed, columns: grid.columns)
+                    touchSelection.active?.drag = .init(endpoint: .end)
                     beginTouchSelectionLoupe(at: point, from: nil)
                 case .changed, .ended:
-                    touchSelection.dragPoint = point
-                    extendTouchSelection(to: point, endpoint: .end)
-                    if gesture.state == .ended {
-                        finishTouchSelectionDrag(at: point)
-                    } else {
-                        moveTouchSelectionLoupe(to: point)
-                        startTouchSelectionScrolling()
-                    }
+                    stepTouchSelectionDrag(to: point, endpoint: .end, ended: gesture.state == .ended)
                 case .cancelled, .failed:
                     dismissTouchSelection()
                 default:

@@ -7,46 +7,43 @@
 
 import GhosttyKit
 
+/// Where a precision scroll (trackpad, Magic Mouse, touch) leaves the viewport.
+public enum TerminalScrollBehavior: Sendable {
+    /// Moves by the pixel and settles onto a whole row once scrolling stops.
+    case settlesOnRow
+    /// Moves by the pixel and rests anywhere, aligning to a row only before row-based interactions.
+    case restsAnywhere
+    /// Moves a whole row at a time without smooth scrolling.
+    case rowAtATime
+}
+
+public enum TerminalSurfaceContext: Sendable, Equatable {
+    case window, split
+
+    var ghosttyValue: ghostty_surface_context_e {
+        switch self {
+        case .window: GHOSTTY_SURFACE_CONTEXT_WINDOW
+        case .split: GHOSTTY_SURFACE_CONTEXT_SPLIT
+        }
+    }
+}
+
 public struct TerminalSurfaceOptions: Sendable {
     public var backend: TerminalSessionBackend
-    /// Points this surface starts at, in place of the config's `font-size`.
-    /// It holds across config reloads (a theme or appearance change) the way
-    /// a zoom does; `reset_font_size` (Cmd+0) returns to the config's size.
-    /// Part of the surface's identity: changing it rebuilds the surface.
+    /// Initial font size in points overriding config `font-size`. Persists across config reloads
+    /// until `reset_font_size`; changing it rebuilds the surface.
     public var fontSize: Float?
     public var workingDirectory: String?
-    /// Extra environment variables set in the child process spawned for this
-    /// surface (exec backend). Passed through `ghostty_surface_config_s.env_vars`;
-    /// every process launched from the surface's shell inherits them, which lets
-    /// embedding hosts tag a surface (e.g. `MYAPP_PANE=<uuid>`) and correlate
-    /// externally observed processes back to it.
+    /// Extra environment variables passed to the spawned child process (exec backend).
     public var envVars: [String: String]
-    /// Overrides the command executed in the child process spawned for this
-    /// surface (exec backend), taking the place of the user's default shell.
-    /// Passed through `ghostty_surface_config_s.command`. When `nil`, the
-    /// value already established by `ghostty_surface_config_new()` (e.g. the
-    /// app-level config's command, if any) is left untouched.
+    /// Command overriding the default shell (exec backend). `nil` keeps the app config default.
     public var command: String?
-    /// Controls whether the surface stays open after `command` exits instead
-    /// of closing immediately. Passed through
-    /// `ghostty_surface_config_s.wait_after_command`. When `nil`, the value
-    /// already established by `ghostty_surface_config_new()` is left
-    /// untouched.
+    /// Whether the surface stays open after `command` exits. `nil` keeps the app config default.
     public var waitAfterCommand: Bool?
     public var context: TerminalSurfaceContext
-
-    /// Coalescing window for host-driven resizes, in milliseconds. `0`
-    /// (the default) sizes the surface synchronously on every metrics change,
-    /// which is the behaviour with no coalescing at all.
-    ///
-    /// Set this when the content re-renders on every resize: a live drag posts
-    /// sizes faster than a full-repaint TUI can settle, so the grid reflow
-    /// runs permanently behind the layer bounds. Bounding the stream — leading
-    /// edge for responsiveness, trailing edge so the final size always lands —
-    /// gives such a client something to settle on. Content that redraws
-    /// incrementally is better off at `0`; coalesced jumps read as blinking.
+    /// Coalescing window (ms) for host-driven resizes (`0` disables throttling).
+    /// Leading + trailing throttle helps full-repaint TUIs settle during live drags.
     public var resizeThrottleMilliseconds: Double
-
     /// Applied to a live surface as it changes; not part of its identity.
     public var scrollBehavior: TerminalScrollBehavior
 
@@ -72,11 +69,7 @@ public struct TerminalSurfaceOptions: Sendable {
         self.scrollBehavior = scrollBehavior
     }
 
-    /// `resizeThrottleMilliseconds` and `scrollBehavior` are deliberately
-    /// absent: each is a policy, not part of the surface's identity.
-    /// Including either would tear down and rebuild a live surface —
-    /// discarding its grid and scrollback — for a change that only affects
-    /// how the existing surface is resized or scrolled.
+    /// Excludes `resizeThrottleMilliseconds` and `scrollBehavior`: both are live policies, not surface identity.
     func isEquivalent(to other: TerminalSurfaceOptions) -> Bool {
         fontSize == other.fontSize
             && workingDirectory == other.workingDirectory

@@ -5,36 +5,25 @@
 //  Created by Lakr233 on 2026/3/16.
 //
 
+import CoreGraphics
 import Foundation
 import GhosttyKit
 
-/// Thread-safe wrapper around `ghostty_surface_t`.
-///
-/// All access must happen on the main actor. The surface should be freed
-/// explicitly via ``free()`` before the wrapper is deallocated; `deinit`
-/// includes a safety net but relying on it is discouraged.
+/// Main-actor wrapper around `ghostty_surface_t`. Call ``free()`` explicitly
+/// before deallocation (`deinit` cannot touch `@MainActor` state in Swift 6).
 @MainActor
 public final class TerminalSurface {
     private var surface: ghostty_surface_t?
-    private var hasBeenFreed = false
-    /// Told about every font-size action this surface performed, whichever
-    /// path it came by: a host's binding action, a pinch, Cmd+=/-/0 on a
-    /// hardware keyboard, a host's `sendKey`. Ghostty cannot report the
-    /// resulting size, so the coordinator keeps it (`TerminalFontSize`).
+    /// Notified on every font-size action (keybind, pinch, or binding action) because Ghostty has no font-size getter.
     var onFontSizeAction: ((TerminalFontSizeAction) -> Void)?
-    /// A precision scroll went to the surface: `y`, positive toward the
-    /// scrollback. Every one goes through here, a host's included, so the
-    /// view can bring a viewport left between rows back to a row
-    /// (`TerminalSmoothScrollSettler`).
+    /// Notified on every precision scroll (`y` positive toward scrollback) so the view can settle between-row offsets.
     var onPrecisionScroll: ((Double) -> Void)?
 
     init(_ surface: ghostty_surface_t) {
         self.surface = surface
     }
 
-    var rawValue: ghostty_surface_t? {
-        surface
-    }
+    var rawValue: ghostty_surface_t? { surface }
 
     // MARK: - Input
 
@@ -44,59 +33,29 @@ public final class TerminalSurface {
             TerminalDebugLog.log(.input, "surface key ignored: missing surface")
             return false
         }
-        // Asked before the key goes in: the binding check reads the
-        // surface's keybind state, which performing the key can move on.
+        // Check binding state before sending the key, which can advance keybind state.
         let fontSizeAction = fontSizeAction(forKey: event)
         let result = ghostty_surface_key(s, event)
-        TerminalDebugLog.log(
-            .input,
-            "surface key action=\(TerminalDebugLog.describe(event.action)) keycode=\(event.keycode) mods=0x\(String(event.mods.rawValue, radix: 16)) consumed=0x\(String(event.consumed_mods.rawValue, radix: 16)) text=\(terminalKeyText(event)) composing=\(event.composing) result=\(result)",
-        )
+        let textDesc = event.text.map { TerminalDebugLog.describe(String(cString: $0)) } ?? "nil"
+        TerminalDebugLog.log(.input, "surface key action=\(TerminalDebugLog.describe(event.action)) keycode=\(event.keycode) mods=0x\(String(event.mods.rawValue, radix: 16)) consumed=0x\(String(event.consumed_mods.rawValue, radix: 16)) text=\(textDesc) composing=\(event.composing) result=\(result)")
         if result, let fontSizeAction {
             onFontSizeAction?(fontSizeAction)
         }
         return result
     }
 
-    /// Pastes text into the surface. This is the text path: ghostty treats
-    /// it as a paste, wrapping it in bracketed-paste markers for a program
-    /// that asked for them. Keystrokes go through ``sendKey(_:)``.
+    /// Pastes text into the surface (framed in bracketed-paste markers when enabled).
+    /// Keystrokes belong in ``sendKey(_:)``.
     @discardableResult
     public func paste(text: String) -> Bool {
-        guard let s = surface else {
-            TerminalDebugLog.log(.input, "surface text ignored: missing surface")
-            return false
-        }
-        TerminalDebugLog.log(
-            .input,
-            "surface text=\(TerminalDebugLog.describe(text))",
-        )
-        text.withCString { cStr in
-            ghostty_surface_text(s, cStr, UInt(text.utf8.count))
-        }
-        return true
+        withSurfaceCString(text, label: "text") { ghostty_surface_text($0, $1, $2) }
     }
 
-    /// Pastes text the way a clipboard paste goes: paste protection reads it
-    /// first, and text it flags as unsafe — a newline for a program without
-    /// bracketed paste — reaches the host as a
-    /// ``TerminalClipboardConfirmationRequest`` and lands only if allowed.
-    /// For text the user has not read, such as a drop. ``paste(text:)``
-    /// sends without asking.
+    /// Pastes text through Ghostty's paste protection; unsafe payloads reach the host as a
+    /// ``TerminalClipboardConfirmationRequest`` instead of landing directly.
     @discardableResult
     public func pasteWithProtection(text: String) -> Bool {
-        guard let s = surface else {
-            TerminalDebugLog.log(.input, "surface protected paste ignored: missing surface")
-            return false
-        }
-        TerminalDebugLog.log(
-            .input,
-            "surface protected paste text=\(TerminalDebugLog.describe(text))",
-        )
-        text.withCString { cStr in
-            ghostty_surface_paste_text(s, cStr, UInt(text.utf8.count))
-        }
-        return true
+        withSurfaceCString(text, label: "protected paste text") { ghostty_surface_paste_text($0, $1, $2) }
     }
 
     @discardableResult
@@ -119,10 +78,7 @@ public final class TerminalSurface {
             return false
         }
         let result = ghostty_surface_mouse_button(s, state, button, mods)
-        TerminalDebugLog.log(
-            .input,
-            "surface mouseButton state=\(TerminalDebugLog.describe(state)) button=\(button.rawValue) mods=0x\(String(mods.rawValue, radix: 16)) result=\(result)",
-        )
+        TerminalDebugLog.log(.input, "surface mouseButton state=\(TerminalDebugLog.describe(state)) button=\(button.rawValue) mods=0x\(String(mods.rawValue, radix: 16)) result=\(result)")
         return result
     }
 
@@ -139,10 +95,7 @@ public final class TerminalSurface {
             TerminalDebugLog.log(.input, "surface mouse position ignored: missing surface")
             return
         }
-        TerminalDebugLog.log(
-            .input,
-            "surface mousePos x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) mods=0x\(String(mods.rawValue, radix: 16))",
-        )
+        TerminalDebugLog.log(.input, "surface mousePos x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) mods=0x\(String(mods.rawValue, radix: 16))")
         ghostty_surface_mouse_pos(s, x, y, mods)
     }
 
@@ -151,74 +104,64 @@ public final class TerminalSurface {
         y: Double,
         mods: TerminalScrollModifiers = TerminalScrollModifiers(precision: true),
     ) {
-        sendMouseScroll(x: x, y: y, mods: mods.rawValue)
-    }
-
-    func sendMouseScroll(x: Double, y: Double, mods: ghostty_input_scroll_mods_t) {
         guard let s = surface else {
             TerminalDebugLog.log(.input, "surface scroll ignored: missing surface")
             return
         }
-        TerminalDebugLog.log(
-            .input,
-            "surface scroll x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) mods=0x\(String(mods, radix: 16))",
-        )
-        ghostty_surface_mouse_scroll(s, x, y, mods)
-        if TerminalScrollModifiers(rawValue: mods).precision, y != 0 {
+        TerminalDebugLog.log(.input, "surface scroll x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) mods=0x\(String(mods.rawValue, radix: 16))")
+        ghostty_surface_mouse_scroll(s, x, y, mods.rawValue)
+        if mods.precision, y != 0 {
             onPrecisionScroll?(y)
         }
     }
 
+    func sendMouseScroll(x: Double, y: Double, mods: ghostty_input_scroll_mods_t) {
+        sendMouseScroll(x: x, y: y, mods: TerminalScrollModifiers(rawValue: mods))
+    }
+
     /// Whether the application currently owns the mouse (DEC 1000/1002/1003).
-    /// Host UI (copy menu, context menu) must not steal a click while this
-    /// is true. Ghostty still owns reporting vs local selection for events
-    /// that reach the surface.
     public var isMouseCaptured: Bool {
         guard let s = surface else { return false }
         return ghostty_surface_mouse_captured(s)
     }
 
     func preedit(_ text: String) {
+        _ = withSurfaceCString(text, category: .ime, label: "preedit") { ghostty_surface_preedit($0, $1, $2) }
+    }
+
+    private func withSurfaceCString(
+        _ text: String,
+        category: TerminalDebugCategory = .input,
+        label: String,
+        _ body: (ghostty_surface_t, UnsafePointer<CChar>, UInt) -> Void,
+    ) -> Bool {
         guard let s = surface else {
-            TerminalDebugLog.log(.ime, "surface preedit ignored: missing surface")
-            return
+            TerminalDebugLog.log(category, "surface \(label) ignored: missing surface")
+            return false
         }
-        TerminalDebugLog.log(.ime, "surface preedit=\(TerminalDebugLog.describe(text))")
-        text.withCString { cStr in
-            ghostty_surface_preedit(s, cStr, UInt(text.utf8.count))
-        }
+        TerminalDebugLog.log(category, "surface \(label)=\(TerminalDebugLog.describe(text))")
+        text.withCString { body(s, $0, UInt(text.utf8.count)) }
+        return true
     }
 
     // MARK: - Actions
 
-    /// Invoke a named Ghostty binding action.
-    ///
-    /// Action names use the same syntax as Ghostty's `keybind` configuration,
-    /// such as `copy_to_clipboard` or `scroll_page_lines:-3`.
+    /// Invoke a named Ghostty binding action (same syntax as `keybind`, e.g. `copy_to_clipboard`).
     @discardableResult
     public func performBindingAction(_ action: String) -> Bool {
         guard let s = surface else {
             TerminalDebugLog.log(.actions, "binding action ignored: missing surface")
             return false
         }
-        let result = action.withCString { cStr in
-            ghostty_surface_binding_action(s, cStr, UInt(action.utf8.count))
-        }
-        TerminalDebugLog.log(
-            .actions,
-            "binding action=\(TerminalDebugLog.describe(action)) result=\(result)",
-        )
+        let result = action.withCString { ghostty_surface_binding_action(s, $0, UInt(action.utf8.count)) }
+        TerminalDebugLog.log(.actions, "binding action=\(TerminalDebugLog.describe(action)) result=\(result)")
         if result, let fontSizeAction = TerminalFontSizeAction(bindingAction: action) {
             onFontSizeAction?(fontSizeAction)
         }
         return result
     }
 
-    /// Jump the viewport by a number of shell prompts.
-    ///
-    /// Negative offsets move toward older prompts and positive offsets move
-    /// toward newer prompts. This requires prompt markers from Ghostty shell
-    /// integration, or equivalent OSC 133 markers from a host-managed backend.
+    /// Jump the viewport by a number of shell prompts (negative toward older prompts).
     @discardableResult
     public func jumpToPrompt(by offset: Int16) -> Bool {
         performBindingAction("jump_to_prompt:\(offset)")
@@ -230,7 +173,23 @@ public final class TerminalSurface {
         performBindingAction("scroll_to_row:\(row)")
     }
 
-    // MARK: - Rendering
+    /// Resolves default Cmd+=/-/0 font-size bindings only when Ghostty confirms the key is bound
+    /// (so kitty-encoded unbound Cmd chords or custom unmapped configs leave the tracked size alone).
+    func fontSizeAction(forKey event: ghostty_input_key_s) -> TerminalFontSizeAction? {
+        guard event.action == GHOSTTY_ACTION_PRESS || event.action == GHOSTTY_ACTION_REPEAT,
+              !TerminalInputModifiers(rawValue: event.mods.rawValue).isDisjoint(with: [.super_, .superRight])
+        else { return nil }
+        let text = event.text.map { String(cString: $0) }
+        let unshifted = Unicode.Scalar(event.unshifted_codepoint).map { String($0) }
+        guard let action = TerminalFontSizeAction(commandKeyCharacters: [text, unshifted]),
+              let s = surface
+        else { return nil }
+        var flags = ghostty_binding_flags_e(rawValue: 0)
+        guard ghostty_surface_key_is_binding(s, event, &flags) else { return nil }
+        return action
+    }
+
+    // MARK: - Rendering & Metrics
 
     func draw() {
         guard let s = surface else { return }
@@ -258,11 +217,18 @@ public final class TerminalSurface {
             TerminalDebugLog.log(.metrics, "surface contentScale ignored: missing surface")
             return
         }
-        TerminalDebugLog.log(
-            .metrics,
-            "surface contentScale x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y))",
-        )
+        TerminalDebugLog.log(.metrics, "surface contentScale x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y))")
         ghostty_surface_set_content_scale(s, x, y)
+    }
+
+    func size() -> TerminalGridMetrics? {
+        guard let s = surface else {
+            TerminalDebugLog.log(.metrics, "surface size query ignored: missing surface")
+            return nil
+        }
+        let metrics = TerminalGridMetrics(ghostty_surface_size(s))
+        TerminalDebugLog.log(.metrics, "surface size \(metrics.debugSummary)")
+        return metrics
     }
 
     // MARK: - State
@@ -285,28 +251,27 @@ public final class TerminalSurface {
         ghostty_surface_set_occlusion(s, visible)
     }
 
-    // MARK: - Size Query
+    // MARK: - Text & Selection
 
-    func size() -> TerminalGridMetrics? {
-        guard let s = surface else {
-            TerminalDebugLog.log(.metrics, "surface size query ignored: missing surface")
-            return nil
-        }
-        let metrics = TerminalGridMetrics(ghostty_surface_size(s))
-        TerminalDebugLog.log(.metrics, "surface size \(metrics.debugSummary)")
-        return metrics
-    }
+    typealias SelectionResult = TerminalCellText
 
-    // MARK: - Selection
-
-    struct SelectionResult {
-        let text: String
-        let offsetStart: UInt32
-        let offsetLength: UInt32
-        /// The selection's top-left cell in view points: the viewport's
-        /// top-left when the selection starts above it, negative when none
-        /// of it is on screen.
-        var topLeftX: Double = -1
+    func readGhosttyText(
+        _ read: (ghostty_surface_t, UnsafeMutablePointer<ghostty_text_s>) -> Bool,
+    ) -> TerminalCellText? {
+        guard let s = surface else { return nil }
+        var out = ghostty_text_s()
+        guard read(s, &out) else { return nil }
+        defer { ghostty_surface_free_text(s, &out) }
+        let text = out.text.flatMap { ptr -> String? in
+            guard out.text_len > 0 else { return nil }
+            return String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(out.text_len)), as: UTF8.self)
+        } ?? ""
+        return TerminalCellText(
+            text: text,
+            firstBaseline: CGPoint(x: out.tl_px_x, y: out.tl_px_y),
+            offsetStart: Int(out.offset_start),
+            offsetLength: Int(out.offset_len),
+        )
     }
 
     public func hasSelection() -> Bool {
@@ -324,185 +289,125 @@ public final class TerminalSurface {
     }
 
     func readSelectionResult() -> SelectionResult? {
-        guard let s = surface else {
-            TerminalDebugLog.log(.input, "surface readSelection ignored: missing surface")
+        guard let result = readGhosttyText({ ghostty_surface_read_selection($0, $1) }) else {
+            TerminalDebugLog.log(.input, "surface readSelection returned nil")
             return nil
         }
-        var out = ghostty_text_s()
-        guard ghostty_surface_read_selection(s, &out) else {
-            TerminalDebugLog.log(.input, "surface readSelection returned false")
-            return nil
-        }
-        defer { ghostty_surface_free_text(s, &out) }
+        TerminalDebugLog.log(.input, "surface readSelection bytes=\(result.text.utf8.count) lines=\(TerminalInputText.lineCount(in: result.text)) offset=\(result.offsetStart)+\(result.offsetLength)")
+        return result
+    }
 
-        guard let textPtr = out.text, out.text_len > 0 else {
-            TerminalDebugLog.log(.input, "surface readSelection empty")
-            return SelectionResult(
-                text: "",
-                offsetStart: out.offset_start,
-                offsetLength: out.offset_len,
-            )
-        }
-
-        let bytes = UnsafeBufferPointer(start: textPtr, count: Int(out.text_len))
-            .map { UInt8(bitPattern: $0) }
-        let text = String(decoding: bytes, as: UTF8.self)
-        TerminalDebugLog.log(
-            .input,
-            "surface readSelection bytes=\(text.utf8.count) lines=\(TerminalInputText.lineCount(in: text)) offset=\(out.offset_start)+\(out.offset_len)",
-        )
-        return SelectionResult(
-            text: text,
-            offsetStart: out.offset_start,
-            offsetLength: out.offset_len,
-            topLeftX: out.tl_px_x,
-        )
+    /// Plain text of the screen (scrollback + active area) from `row` to the end, without
+    /// altering selection or mouse state. Soft-wrapped rows join without a separator; hard
+    /// breaks become `"\n"`. Returns nil for negative rows, rejected reads, or a freed surface.
+    public func readScreenText(fromRow row: Int = 0) -> String? {
+        guard row >= 0, row <= Int(UInt32.max) else { return nil }
+        let start = row == 0
+            ? ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
+            : ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_EXACT, x: 0, y: UInt32(row))
+        let end = ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
+        let selection = ghostty_selection_s(top_left: start, bottom_right: end, rectangle: false)
+        return readGhosttyText { ghostty_surface_read_text($0, selection, $1) }?.text
     }
 
     // MARK: - IME
 
     func imePoint() -> (x: Double, y: Double, width: Double, height: Double) {
-        var x: Double = 0
-        var y: Double = 0
-        var w: Double = 0
-        var h: Double = 0
+        var (x, y, w, h) = (0.0, 0.0, 0.0, 0.0)
         if let s = surface {
             ghostty_surface_ime_point(s, &x, &y, &w, &h)
         }
-        TerminalDebugLog.log(
-            .ime,
-            "surface imePoint x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) width=\(String(format: "%.2f", w)) height=\(String(format: "%.2f", h))",
-        )
+        TerminalDebugLog.log(.ime, "surface imePoint x=\(String(format: "%.2f", x)) y=\(String(format: "%.2f", y)) width=\(String(format: "%.2f", w)) height=\(String(format: "%.2f", h))")
         return (x, y, w, h)
     }
 
     // MARK: - Quicklook Word (Apple-only)
 
     #if canImport(UIKit) || canImport(AppKit)
-        struct QuicklookWordResult {
-            let word: String
-            /// Linear cell index of the word's first cell in the viewport grid
-            /// (`row * columns + column`); the grid position to use.
-            let offsetStart: UInt32
-            let offsetLength: UInt32
-            // tl_px_x / tl_px_y are reported in host points (view coordinates),
-            // not surface pixels. Ghostty's embedded API receives mouse_pos in
-            // points and stores the cursor position * contentScale internally,
-            // then divides by contentScale when reporting selection coordinates
-            // back. Despite the name, tl_px_y is the row's text baseline plus
-            // the top window padding, not the cell top, and tl_px_x includes
-            // the left padding — dividing them by the cell size does not give
-            // the grid position.
-            let pointX: Double
-            let pointY: Double
-        }
+        typealias QuicklookWordResult = TerminalCellText
 
         func quicklookWord() -> QuicklookWordResult? {
-            guard let s = surface else {
-                TerminalDebugLog.log(.input, "surface quicklookWord ignored: missing surface")
+            guard let result = readGhosttyText({ ghostty_surface_quicklook_word($0, $1) }) else {
+                TerminalDebugLog.log(.input, "surface quicklookWord returned nil")
                 return nil
             }
-            var out = ghostty_text_s()
-            guard ghostty_surface_quicklook_word(s, &out) else {
-                TerminalDebugLog.log(.input, "surface quicklookWord returned false")
-                return nil
-            }
-            defer { ghostty_surface_free_text(s, &out) }
-
-            let word: String
-            if let textPtr = out.text, out.text_len > 0 {
-                let bytes = UnsafeBufferPointer(start: textPtr, count: Int(out.text_len))
-                    .map { UInt8(bitPattern: $0) }
-                word = String(decoding: bytes, as: UTF8.self)
-            } else {
-                word = ""
-            }
-            TerminalDebugLog.log(
-                .input,
-                "surface quicklookWord word=\(TerminalDebugLog.describe(word)) offset=\(out.offset_start)+\(out.offset_len) pointX=\(String(format: "%.2f", out.tl_px_x)) pointY=\(String(format: "%.2f", out.tl_px_y))",
-            )
-            return QuicklookWordResult(
-                word: word,
-                offsetStart: out.offset_start,
-                offsetLength: out.offset_len,
-                pointX: out.tl_px_x,
-                pointY: out.tl_px_y,
-            )
+            TerminalDebugLog.log(.input, "surface quicklookWord word=\(TerminalDebugLog.describe(result.text)) offset=\(result.offsetStart)+\(result.offsetLength) pointX=\(String(format: "%.2f", result.pointX)) pointY=\(String(format: "%.2f", result.pointY))")
+            return result
         }
 
         func selectionContainsQuicklookWord() -> Bool {
-            guard let selected = readSelectionResult(),
-                  let word = quicklookWord(),
-                  !word.word.isEmpty,
-                  word.offsetLength > 0
+            guard let selected = readSelectionResult(), let word = quicklookWord(),
+                  !word.text.isEmpty, word.offsetLength > 0
             else { return false }
-
-            let selectionStart = UInt64(selected.offsetStart)
-            let selectionEnd = selectionStart + UInt64(selected.offsetLength)
-            let wordStart = UInt64(word.offsetStart)
-            let wordEnd = wordStart + UInt64(word.offsetLength)
-            let contains = wordStart >= selectionStart && wordEnd <= selectionEnd
-            TerminalDebugLog.log(
-                .input,
-                "surface selectionContainsQuicklookWord=\(contains) selection=\(selected.offsetStart)+\(selected.offsetLength) word=\(word.offsetStart)+\(word.offsetLength)",
-            )
+            let contains = word.offsetStart >= selected.offsetStart
+                && word.offsetStart + word.offsetLength <= selected.offsetStart + selected.offsetLength
+            TerminalDebugLog.log(.input, "surface selectionContainsQuicklookWord=\(contains) selection=\(selected.offsetStart)+\(selected.offsetLength) word=\(word.offsetStart)+\(word.offsetLength)")
             return contains
         }
     #endif
 
-    // MARK: - Process
+    // MARK: - Smooth Scrolling (Patches/ghostty/0022 & 0023)
 
-    /// PID of the pty's foreground process group (`tcgetpgrp(pty)`). When the
-    /// user runs a program in the pty this is that program's pid, so hosts can
-    /// correlate a surface with an external process list. Ghostty returns 0
-    /// when the surface has no process yet — surfaced here as nil.
-    ///
-    /// Always nil on the pinned Ghostty 1.3.1, for every backend: that release
-    /// predates upstream's process-info API, and the shipped
-    /// `ghostty_surface_foreground_pid` is a stub from
-    /// `Patches/ghostty/0002-host-managed-io.patch` that reports 0.
+    func setSmoothScrolling(_ enabled: Bool) {
+        guard let s = surface else { return }
+        TerminalDebugLog.log(.input, "surface smoothScrolling=\(enabled)")
+        ghostty_surface_set_smooth_scroll(s, enabled)
+    }
+
+    func smoothScrollPosition() -> TerminalSmoothScrollPosition? {
+        guard let s = surface else { return nil }
+        var out = ghostty_surface_smooth_scroll_s()
+        ghostty_surface_smooth_scroll(s, &out)
+        guard out.cell_height > 0 else { return nil }
+        return TerminalSmoothScrollPosition(
+            isAvailable: out.available,
+            row: Int(out.row),
+            maxRow: Int(out.max_row),
+            fraction: out.fraction,
+            cellHeight: Int(out.cell_height),
+        )
+    }
+
+    /// Moves the viewport by raw `pixels` (positive toward scrollback), bypassing multipliers and mouse reporting.
+    func smoothScroll(byPixels pixels: Double) {
+        guard let s = surface, pixels != 0 else { return }
+        ghostty_surface_smooth_scroll_by(s, pixels)
+    }
+
+    /// Numbered variant of `smoothScroll(byPixels:)` tracked by `smoothScrollPresented()`.
+    func smoothScrollTracked(byPixels pixels: Double) {
+        guard let s = surface, pixels != 0 else { return }
+        ghostty_surface_smooth_scroll_by_tracked(s, pixels)
+    }
+
+    /// Lock-free check for whether a frame holding the last `smoothScrollTracked(byPixels:)` has been queued to present.
+    func smoothScrollPresented() -> Bool {
+        guard let s = surface else { return true }
+        return ghostty_surface_smooth_scroll_presented(s)
+    }
+
+    // MARK: - Process (stubs on pinned Ghostty 1.3.1 — Patches/ghostty/0002)
+
     var foregroundPid: pid_t? {
         guard let s = surface else { return nil }
         let pid = ghostty_surface_foreground_pid(s)
         return pid == 0 ? nil : pid_t(pid)
     }
 
-    /// Name of the pty's controlling tty (e.g. `/dev/ttys004`), or nil when the
-    /// surface has no process yet. Useful as a cross-check for ``foregroundPid``.
-    ///
-    /// Always nil on the pinned Ghostty 1.3.1, for every backend: the shipped
-    /// `ghostty_surface_tty_name` is a stub that returns the empty string, for
-    /// the same reason ``foregroundPid`` is nil there.
     var ttyName: String? {
         guard let s = surface else { return nil }
         let str = ghostty_surface_tty_name(s)
         defer { ghostty_string_free(str) }
         guard let ptr = str.ptr, str.len > 0 else { return nil }
-        return String(
-            decoding: UnsafeRawBufferPointer(start: ptr, count: Int(str.len)),
-            as: UTF8.self,
-        )
+        return String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(str.len)), as: UTF8.self)
     }
 
     // MARK: - Lifecycle
 
     func free() {
-        guard !hasBeenFreed, let s = surface else { return }
+        guard let s = surface else { return }
         TerminalDebugLog.log(.lifecycle, "surface free")
-        hasBeenFreed = true
         surface = nil
         ghostty_surface_free(s)
     }
-
-    deinit {
-        // Surface should be freed explicitly via free() before deinit.
-        // The deinit safety net is intentionally removed because
-        // Swift 6 strict concurrency prevents accessing @MainActor
-        // state from nonisolated deinit.
-    }
-}
-
-private func terminalKeyText(_ event: ghostty_input_key_s) -> String {
-    guard let text = event.text else { return "nil" }
-    return TerminalDebugLog.describe(String(cString: text))
 }

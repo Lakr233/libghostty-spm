@@ -8,6 +8,8 @@ actor Engine {
         case csi(Data)
     }
 
+    private static let clearScreen = "\u{1B}[2J\u{1B}[H"
+
     private let shell: ShellDefinition
     private weak var session: InMemoryTerminalSession?
     private var startedAt = Date()
@@ -26,17 +28,8 @@ actor Engine {
     /// Rows of the rendered prompt+input block that have scrolled above the
     /// top of the screen, where no cursor movement reaches.
     private var renderedHiddenLineCount = 0
-    private var renderedInputState = TerminalRenderedInputState(
-        totalLineCount: 1,
-        cursorLineOffset: 0,
-        cursorColumn: 1,
-    )
-    private var terminalSize = InMemoryTerminalViewport(
-        columns: 80,
-        rows: 20,
-        widthPixels: 0,
-        heightPixels: 0,
-    )
+    private var renderedInputState = TerminalRenderedInputState(totalLineCount: 1, cursorLineOffset: 0, cursorColumn: 1)
+    private var terminalSize = InMemoryTerminalViewport(columns: 80, rows: 20)
 
     init(shell: ShellDefinition, session: InMemoryTerminalSession) {
         self.shell = shell
@@ -49,25 +42,18 @@ actor Engine {
     func run(_ events: AsyncStream<ShellSessionEvent>) async {
         for await event in events {
             switch event {
-            case .start:
-                start()
-            case let .write(data):
-                handleOutbound(data)
-            case let .resize(size):
-                updateSize(size)
+            case .start: start()
+            case let .write(data): handleOutbound(data)
+            case let .resize(size): updateSize(size)
             }
         }
     }
 
     func start() {
-        guard !hasStarted else {
-            return
-        }
-
+        guard !hasStarted else { return }
         hasStarted = true
-        isTerminated = false
         startedAt = Date()
-        send("\u{1B}[2J\u{1B}[H")
+        send(Self.clearScreen)
         send(shell.welcomeMessage)
         sendPrompt()
     }
@@ -76,27 +62,14 @@ actor Engine {
         let previous = terminalSize
         terminalSize = size
 
-        shellDebugLog(
-            .metrics,
-            "shell resize cols=\(previous.columns)x\(previous.rows) -> \(size.columns)x\(size.rows) pixels=\(size.widthPixels)x\(size.heightPixels)",
-        )
+        shellDebugLog(.metrics, "shell resize cols=\(previous.columns)x\(previous.rows) -> \(size.columns)x\(size.rows) pixels=\(size.widthPixels)x\(size.heightPixels)")
 
-        guard hasStarted, !isTerminated else { return }
-        guard previous != size else { return }
+        guard hasStarted, !isTerminated, previous != size else { return }
 
-        shellDebugLog(
-            .actions,
-            "shell redraw after resize input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition)",
-        )
-        // ghostty reflows the soft-wrapped prompt+input block to the new
-        // width before it reports the resize, so the cursor's row offset
-        // inside the block is already the new-width one.
-        renderedInputState = terminalRenderedInputState(
-            promptDisplayWidth: shell.promptDisplayWidth,
-            input: currentInput,
-            cursorPosition: cursorPosition,
-            terminalColumns: Int(size.columns),
-        )
+        shellDebugLog(.actions, "shell redraw after resize input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition)")
+        // Ghostty reflows the soft-wrapped prompt+input block to the new width
+        // before reporting the resize, so the cursor's row offset is already at the new width.
+        renderedInputState = layoutState()
         renderedHiddenLineCount = hiddenLineCount(of: renderedInputState, printedFrom: 0)
         redrawInputLine()
 
@@ -105,18 +78,12 @@ actor Engine {
         pendingResizeRedrawTask = Task { [self] in
             try? await Task.sleep(nanoseconds: 75_000_000)
             guard !Task.isCancelled else { return }
-            redrawInputLineIfViewportStable(
-                size,
-                expectedRevision: expectedRevision,
-            )
+            redrawInputLineIfViewportStable(size, expectedRevision: expectedRevision)
         }
     }
 
     func handleOutbound(_ data: Data) {
-        guard !isTerminated else {
-            return
-        }
-
+        guard !isTerminated else { return }
         for byte in data {
             handle(byte)
         }
@@ -124,18 +91,13 @@ actor Engine {
         flushPendingText()
     }
 
-    // MARK: - Byte Handling
-
     private func handle(_ byte: UInt8) {
         switch escapeState {
         case .escape:
-            flushPendingText()
             if byte == 0x5B || byte == 0x4F {
                 escapeState = .csi(Data())
             } else {
                 escapeState = .none
-                // Meta/Option often arrives as ESC followed by an ASCII byte
-                // (for example ESC-b / ESC-f word motion on macOS).
                 handleMeta(byte)
             }
             return
@@ -145,10 +107,7 @@ actor Engine {
                 escapeState = .none
                 handleCSI(buffer, finalByte: byte)
             } else if buffer.count >= 64 {
-                // Cap the CSI parameter buffer to guard against a peer that
-                // sends ESC[ followed by an unbounded stream of intermediate
-                // bytes, which would otherwise grow memory until the process
-                // is killed.
+                // Cap CSI parameter bytes to guard against an unbounded peer stream.
                 escapeState = .none
             } else {
                 buffer.append(byte)
@@ -164,103 +123,64 @@ actor Engine {
             ignoreNextLineFeed = false
         }
 
+        if byte >= 0x20, byte != 0x7F {
+            pendingText.append(byte)
+            return
+        }
+
+        flushPendingText()
         switch byte {
         case 0x1B:
-            flushPendingText()
             escapeState = .escape
-
         case 0x01:
-            flushPendingText()
-            moveCursorToStart()
-
+            moveCursor(to: 0)
         case 0x02:
-            flushPendingText()
-            moveCursorLeft()
-
+            moveCursor(to: cursorPosition - 1)
         case 0x03:
-            flushPendingText()
-            moveCursorToRenderedInputEnd()
-            currentInput.removeAll(keepingCapacity: true)
-            cursorPosition = 0
-            resetHistoryState()
+            moveCursor(from: renderedInputState, to: layoutState(cursor: currentInput.count))
+            resetInputLine()
             send("^C\r\n")
             sendPrompt()
-
         case 0x05:
-            flushPendingText()
-            moveCursorToEnd()
-
+            moveCursor(to: currentInput.count)
         case 0x06:
-            flushPendingText()
-            moveCursorRight()
-
+            moveCursor(to: cursorPosition + 1)
         case 0x0C:
-            flushPendingText()
-            currentInput.removeAll(keepingCapacity: true)
-            cursorPosition = 0
-            resetHistoryState()
-            send("\u{1B}[2J\u{1B}[H")
+            resetInputLine()
+            send(Self.clearScreen)
             sendPrompt()
-
         case 0x0B:
-            flushPendingText()
             killToEndOfLine()
-
         case 0x15:
-            flushPendingText()
             killLine()
-
         case 0x17:
-            flushPendingText()
-            deleteBackwardShellWord()
-
+            applyEdit(terminalDeleteBackwardShellWord(input: currentInput, cursorPosition: cursorPosition))
         case 0x08, 0x7F:
-            flushPendingText()
             deleteBackward()
-
         case 0x0D:
-            flushPendingText()
             ignoreNextLineFeed = true
             submitCurrentInput()
-
         case 0x0A:
-            flushPendingText()
             if ignoreNextLineFeed {
                 ignoreNextLineFeed = false
                 return
             }
-
             submitCurrentInput()
-
         case 0x09:
-            flushPendingText()
-            // The demo shell does not implement completion, but it also cannot
-            // keep a literal HT byte in the line buffer because redraw and
-            // cursor math operate on visible cell widths. Expanding tab to the
-            // next visual stop keeps the host-managed shell stable while still
-            // giving the key an observable effect for input testing.
-            insertText(
-                terminalExpandedTabText(
-                    promptDisplayWidth: shell.promptDisplayWidth,
-                    input: currentInput,
-                    cursorPosition: cursorPosition,
-                    terminalColumns: Int(terminalSize.columns),
-                ),
-            )
-
+            // Expand HT to spaces so redraw/cursor math stays on visible cell widths.
+            insertText(terminalExpandedTabText(
+                promptDisplayWidth: shell.promptDisplayWidth,
+                input: currentInput,
+                cursorPosition: cursorPosition,
+                terminalColumns: Int(terminalSize.columns),
+            ))
         default:
-            guard byte >= 0x20 else {
-                return
-            }
-
-            pendingText.append(byte)
+            break
         }
     }
 
-    /// The terminal sends each key's sequence in one write, so a write that
-    /// ends on a bare `ESC`, `ESC [` or `ESC O` carried a key of its own
-    /// (Escape, Alt-[, Alt-Shift-O). Held over, that prefix would swallow the
-    /// next key as a meta byte or a CSI final byte.
+    /// The terminal sends each key's sequence in one write, so a write ending on
+    /// bare `ESC`, `ESC [` or `ESC O` carried its own key and must not swallow the next one.
     private func endKeyPrefixAtWriteBoundary() {
         switch escapeState {
         case .escape:
@@ -273,111 +193,63 @@ actor Engine {
     }
 
     private func handleCSI(_ params: Data, finalByte: UInt8) {
-        // CSI params carry modifier suffixes such as `1;3D` for Alt-Left, so
-        // dispatch on the decoded editing action instead of `finalByte` alone.
         switch terminalCSIEditingAction(params: params, finalByte: finalByte) {
-        case .historyUp:
-            navigateHistory(direction: .up)
-
-        case .historyDown:
-            navigateHistory(direction: .down)
-
-        case .moveCursorRight:
-            moveCursorRight()
-
-        case .moveCursorLeft:
-            moveCursorLeft()
-
-        case .moveCursorBackwardWord:
-            moveCursorBackwardWord()
-
-        case .moveCursorForwardWord:
-            moveCursorForwardWord()
-
-        case .moveCursorToStart:
-            moveCursorToStart()
-
-        case .moveCursorToEnd:
-            moveCursorToEnd()
-
-        case .deleteForward:
-            deleteForward()
-
-        case .deleteForwardWord:
-            deleteForwardWord()
-
-        case nil:
-            break
+        case .historyUp: navigateHistory(up: true)
+        case .historyDown: navigateHistory(up: false)
+        case .moveCursorRight: moveCursor(to: cursorPosition + 1)
+        case .moveCursorLeft: moveCursor(to: cursorPosition - 1)
+        case .moveCursorBackwardWord: moveCursor(to: terminalPreviousWordBoundary(in: currentInput, from: cursorPosition))
+        case .moveCursorForwardWord: moveCursor(to: terminalNextWordBoundary(in: currentInput, from: cursorPosition))
+        case .moveCursorToStart: moveCursor(to: 0)
+        case .moveCursorToEnd: moveCursor(to: currentInput.count)
+        case .deleteForward: deleteForward()
+        case .deleteForwardWord: applyEdit(terminalDeleteForwardWord(input: currentInput, cursorPosition: cursorPosition))
+        case nil: break
         }
     }
 
-    // MARK: - Cursor Movement
-
-    private func moveCursorLeft() {
-        guard cursorPosition > 0 else { return }
-        cursorPosition -= 1
-        redrawInputLine()
-    }
-
-    private func moveCursorRight() {
-        guard cursorPosition < currentInput.count else { return }
-        cursorPosition += 1
-        redrawInputLine()
-    }
-
-    private func moveCursorToStart() {
-        guard cursorPosition > 0 else {
-            return
+    private func handleMeta(_ byte: UInt8) {
+        switch terminalMetaEditingAction(for: byte) {
+        case .moveBackwardWord: moveCursor(to: terminalPreviousWordBoundary(in: currentInput, from: cursorPosition))
+        case .moveForwardWord: moveCursor(to: terminalNextWordBoundary(in: currentInput, from: cursorPosition))
+        case .deleteBackwardWord: applyEdit(terminalDeleteBackwardWord(input: currentInput, cursorPosition: cursorPosition))
+        case .deleteForwardWord: applyEdit(terminalDeleteForwardWord(input: currentInput, cursorPosition: cursorPosition))
+        case nil: break
         }
-        cursorPosition = 0
+    }
+
+    private func moveCursor(to target: Int) {
+        let clamped = min(max(target, 0), currentInput.count)
+        guard clamped != cursorPosition else { return }
+        cursorPosition = clamped
         redrawInputLine()
     }
 
-    private func moveCursorToEnd() {
-        guard cursorPosition < currentInput.count else {
-            return
-        }
-        cursorPosition = currentInput.count
+    private func applyEdit(_ result: (input: String, cursorPosition: Int)) {
+        guard result.input != currentInput || result.cursorPosition != cursorPosition else { return }
+        currentInput = result.input
+        cursorPosition = result.cursorPosition
         redrawInputLine()
     }
-
-    private func moveCursorBackwardWord() {
-        let nextCursorPosition = terminalPreviousWordBoundary(
-            in: currentInput,
-            from: cursorPosition,
-        )
-        guard nextCursorPosition != cursorPosition else { return }
-        cursorPosition = nextCursorPosition
-        redrawInputLine()
-    }
-
-    private func moveCursorForwardWord() {
-        let nextCursorPosition = terminalNextWordBoundary(
-            in: currentInput,
-            from: cursorPosition,
-        )
-        guard nextCursorPosition != cursorPosition else { return }
-        cursorPosition = nextCursorPosition
-        redrawInputLine()
-    }
-
-    // MARK: - Editing
 
     private func insertText(_ text: String) {
         let previousInput = currentInput
         let previousCursorPosition = cursorPosition
         let idx = currentInput.index(currentInput.startIndex, offsetBy: cursorPosition)
         currentInput.insert(contentsOf: text, at: idx)
-        // A combining scalar typed on its own merges into the previous
-        // Character, so count the graphemes now before the cursor rather
-        // than adding `text.count`.
+        // A combining scalar typed on its own merges into the previous Character,
+        // so count graphemes before the cursor instead of adding `text.count`.
         cursorPosition = (String(previousInput.prefix(previousCursorPosition)) + text).count
 
-        if applyIncrementalAppendIfPossible(
-            insertedText: text,
+        if canIncrementallyAppendInput(
             previousInput: previousInput,
             previousCursorPosition: previousCursorPosition,
+            insertedText: text,
         ) {
+            let nextState = layoutState()
+            shellDebugLog(.actions, "shell incremental append text=\(shellDebugDescribe(text)) input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition)")
+            send(text)
+            commitRenderedState(nextState, printedFrom: renderedHiddenLineCount)
             return
         }
 
@@ -385,64 +257,20 @@ actor Engine {
     }
 
     private func deleteBackward() {
-        guard cursorPosition > 0 else {
-            return
-        }
-
-        let idx = currentInput.index(currentInput.startIndex, offsetBy: cursorPosition - 1)
-        currentInput.remove(at: idx)
+        guard cursorPosition > 0 else { return }
+        currentInput.remove(at: currentInput.index(currentInput.startIndex, offsetBy: cursorPosition - 1))
         cursorPosition -= 1
         redrawInputLine()
     }
 
-    private func deleteBackwardWord() {
-        let result = terminalDeleteBackwardWord(
-            input: currentInput,
-            cursorPosition: cursorPosition,
-        )
-        guard result.cursorPosition != cursorPosition else { return }
-        currentInput = result.input
-        cursorPosition = result.cursorPosition
-        redrawInputLine()
-    }
-
-    private func deleteBackwardShellWord() {
-        let result = terminalDeleteBackwardShellWord(
-            input: currentInput,
-            cursorPosition: cursorPosition,
-        )
-        guard result.cursorPosition != cursorPosition else { return }
-        currentInput = result.input
-        cursorPosition = result.cursorPosition
-        redrawInputLine()
-    }
-
     private func deleteForward() {
-        guard cursorPosition < currentInput.count else {
-            return
-        }
-
-        let idx = currentInput.index(currentInput.startIndex, offsetBy: cursorPosition)
-        currentInput.remove(at: idx)
-        redrawInputLine()
-    }
-
-    private func deleteForwardWord() {
-        let result = terminalDeleteForwardWord(
-            input: currentInput,
-            cursorPosition: cursorPosition,
-        )
-        guard result.input != currentInput else { return }
-        currentInput = result.input
-        cursorPosition = result.cursorPosition
+        guard cursorPosition < currentInput.count else { return }
+        currentInput.remove(at: currentInput.index(currentInput.startIndex, offsetBy: cursorPosition))
         redrawInputLine()
     }
 
     private func killLine() {
-        guard !currentInput.isEmpty else {
-            return
-        }
-
+        guard !currentInput.isEmpty else { return }
         currentInput.removeAll(keepingCapacity: true)
         cursorPosition = 0
         redrawInputLine()
@@ -450,26 +278,14 @@ actor Engine {
 
     private func killToEndOfLine() {
         guard cursorPosition < currentInput.count else { return }
-        currentInput.removeSubrange(
-            currentInput.index(currentInput.startIndex, offsetBy: cursorPosition) ..< currentInput.endIndex,
-        )
+        currentInput.removeSubrange(currentInput.index(currentInput.startIndex, offsetBy: cursorPosition)...)
         redrawInputLine()
     }
 
-    // MARK: - History
+    private func navigateHistory(up: Bool) {
+        guard !commandHistory.isEmpty else { return }
 
-    private enum HistoryDirection {
-        case up
-        case down
-    }
-
-    private func navigateHistory(direction: HistoryDirection) {
-        guard !commandHistory.isEmpty else {
-            return
-        }
-
-        switch direction {
-        case .up:
+        if up {
             if historyIndex < 0 {
                 savedInput = currentInput
                 historyIndex = commandHistory.count - 1
@@ -478,124 +294,78 @@ actor Engine {
             } else {
                 return
             }
-
-        case .down:
-            guard historyIndex >= 0 else {
-                return
-            }
-            if historyIndex < commandHistory.count - 1 {
-                historyIndex += 1
-            } else {
-                historyIndex = -1
-                currentInput = savedInput
-                cursorPosition = currentInput.count
-                redrawInputLine()
-                return
-            }
+        } else {
+            guard historyIndex >= 0 else { return }
+            historyIndex = historyIndex < commandHistory.count - 1 ? historyIndex + 1 : -1
         }
 
-        currentInput = commandHistory[historyIndex]
+        currentInput = historyIndex >= 0 ? commandHistory[historyIndex] : savedInput
         cursorPosition = currentInput.count
         redrawInputLine()
     }
 
-    private func resetHistoryState() {
+    private func resetInputLine() {
+        currentInput.removeAll(keepingCapacity: true)
+        cursorPosition = 0
         historyIndex = -1
         savedInput = ""
     }
 
-    // MARK: - Text Handling
-
     private func flushPendingText() {
-        guard !pendingText.isEmpty else {
-            return
-        }
-
+        guard !pendingText.isEmpty else { return }
         let (text, leftover) = decodeUTF8Incrementally(pendingText)
         pendingText = leftover
-
-        guard !text.isEmpty else {
-            return
+        if !text.isEmpty {
+            insertText(text)
         }
-
-        insertText(text)
     }
 
     private func submitCurrentInput() {
-        moveCursorToRenderedInputEnd()
+        moveCursor(from: renderedInputState, to: layoutState(cursor: currentInput.count))
         send("\r\n")
 
         let command = currentInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        currentInput.removeAll(keepingCapacity: true)
-        cursorPosition = 0
-
+        resetInputLine()
         if !command.isEmpty {
             commandHistory.append(command)
         }
-        resetHistoryState()
 
-        switch shell.processCommand(
-            command,
-            username: NSUserName(),
-            terminalSize: terminalSize,
-        ) {
+        switch shell.processCommand(command, username: NSUserName(), terminalSize: terminalSize) {
         case let .output(output):
             if !output.isEmpty {
                 send(output)
             }
             sendPrompt()
-
         case .clear:
-            send("\u{1B}[2J\u{1B}[H")
+            send(Self.clearScreen)
             sendPrompt()
-
         case .exit:
             isTerminated = true
             send("logout\r\n")
-            session?.finish(
-                exitCode: 0,
-                runtimeMilliseconds: elapsedMilliseconds,
-            )
+            session?.finish(exitCode: 0, runtimeMilliseconds: elapsedMilliseconds)
         }
     }
 
     private func sendPrompt() {
         send(shell.prompt)
-        renderedInputState = terminalRenderedInputState(
-            promptDisplayWidth: shell.promptDisplayWidth,
-            input: currentInput,
-            cursorPosition: cursorPosition,
-            terminalColumns: Int(terminalSize.columns),
-        )
-        renderedHiddenLineCount = hiddenLineCount(of: renderedInputState, printedFrom: 0)
-        renderedInputRevision &+= 1
+        commitRenderedState(layoutState(), printedFrom: 0)
     }
 
     private func redrawInputLine() {
-        let nextState = terminalRenderedInputState(
-            promptDisplayWidth: shell.promptDisplayWidth,
-            input: currentInput,
-            cursorPosition: cursorPosition,
-            terminalColumns: Int(terminalSize.columns),
-        )
-        let renderedEndState = terminalRenderedInputState(
-            promptDisplayWidth: shell.promptDisplayWidth,
-            input: currentInput,
-            cursorPosition: currentInput.count,
-            terminalColumns: Int(terminalSize.columns),
-        )
+        let nextState = layoutState()
+        let renderedEndState = layoutState(cursor: currentInput.count)
 
-        shellDebugLog(
-            .actions,
-            "shell redraw promptWidth=\(shell.promptDisplayWidth) input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition) previousLines=\(renderedInputState.totalLineCount) nextLines=\(nextState.totalLineCount)",
-        )
+        shellDebugLog(.actions, "shell redraw promptWidth=\(shell.promptDisplayWidth) input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition) previousLines=\(renderedInputState.totalLineCount) nextLines=\(nextState.totalLineCount)")
 
-        moveCursorToRenderedInputStart(renderedInputState)
-        clearRenderedBlock()
+        send("\r")
+        let rowsAbove = renderedInputState.cursorLineOffset - renderedHiddenLineCount
+        if rowsAbove > 0 {
+            send("\u{1B}[\(rowsAbove)A\r")
+        }
+        send("\u{1B}[J")
+
         let firstLine = redrawFirstLine(for: nextState)
         if firstLine == 0 {
-            // Only the prompt's last line shares a row with the input; the
-            // lines above it are still on screen.
             send(shell.promptLastLine)
             send(currentInput)
         } else {
@@ -606,12 +376,22 @@ actor Engine {
             )
             send(String(currentInput.dropFirst(offset)))
         }
-        moveCursor(
-            from: renderedEndState,
-            to: nextState,
+        moveCursor(from: renderedEndState, to: nextState)
+        commitRenderedState(nextState, printedFrom: firstLine)
+    }
+
+    private func layoutState(cursor: Int? = nil) -> TerminalRenderedInputState {
+        terminalRenderedInputState(
+            promptDisplayWidth: shell.promptDisplayWidth,
+            input: currentInput,
+            cursorPosition: cursor ?? cursorPosition,
+            terminalColumns: Int(terminalSize.columns),
         )
-        renderedInputState = nextState
-        renderedHiddenLineCount = hiddenLineCount(of: nextState, printedFrom: firstLine)
+    }
+
+    private func commitRenderedState(_ state: TerminalRenderedInputState, printedFrom firstLine: Int) {
+        renderedInputState = state
+        renderedHiddenLineCount = hiddenLineCount(of: state, printedFrom: firstLine)
         renderedInputRevision &+= 1
     }
 
@@ -629,10 +409,7 @@ actor Engine {
     /// A block printed from row `firstLine` at the top of the screen, or
     /// from row 0 wherever the cursor was, keeps those rows hidden; once it
     /// outgrows the screen it scrolls until its last row is the bottom one.
-    private func hiddenLineCount(
-        of state: TerminalRenderedInputState,
-        printedFrom firstLine: Int,
-    ) -> Int {
+    private func hiddenLineCount(of state: TerminalRenderedInputState, printedFrom firstLine: Int) -> Int {
         max(firstLine, state.totalLineCount - max(Int(terminalSize.rows), 1))
     }
 
@@ -640,93 +417,22 @@ actor Engine {
         _ expectedViewport: InMemoryTerminalViewport,
         expectedRevision: UInt64,
     ) {
-        guard hasStarted, !isTerminated else { return }
-        guard terminalSize == expectedViewport else { return }
+        guard hasStarted, !isTerminated, terminalSize == expectedViewport else { return }
         guard renderedInputRevision == expectedRevision else {
-            shellDebugLog(
-                .actions,
-                "shell redraw settle skipped: revision changed expected=\(expectedRevision) actual=\(renderedInputRevision)",
-            )
+            shellDebugLog(.actions, "shell redraw settle skipped: revision changed expected=\(expectedRevision) actual=\(renderedInputRevision)")
             return
         }
-
-        shellDebugLog(
-            .actions,
-            "shell redraw settle viewport=\(expectedViewport.columns)x\(expectedViewport.rows) pixels=\(expectedViewport.widthPixels)x\(expectedViewport.heightPixels)",
-        )
+        shellDebugLog(.actions, "shell redraw settle viewport=\(expectedViewport.columns)x\(expectedViewport.rows) pixels=\(expectedViewport.widthPixels)x\(expectedViewport.heightPixels)")
         redrawInputLine()
     }
 
-    private func applyIncrementalAppendIfPossible(
-        insertedText: String,
-        previousInput: String,
-        previousCursorPosition: Int,
-    ) -> Bool {
-        guard canIncrementallyAppendInput(
-            previousInput: previousInput,
-            previousCursorPosition: previousCursorPosition,
-            insertedText: insertedText,
-        ) else {
-            return false
-        }
-
-        let nextState = terminalRenderedInputState(
-            promptDisplayWidth: shell.promptDisplayWidth,
-            input: currentInput,
-            cursorPosition: cursorPosition,
-            terminalColumns: Int(terminalSize.columns),
-        )
-
-        shellDebugLog(
-            .actions,
-            "shell incremental append text=\(shellDebugDescribe(insertedText)) input=\(shellDebugDescribe(currentInput)) cursorPosition=\(cursorPosition)",
-        )
-        send(insertedText)
-        renderedInputState = nextState
-        renderedHiddenLineCount = hiddenLineCount(
-            of: nextState,
-            printedFrom: renderedHiddenLineCount,
-        )
-        renderedInputRevision &+= 1
-        return true
-    }
-
-    private func moveCursorToRenderedInputEnd() {
-        moveCursor(
-            from: renderedInputState,
-            to: terminalRenderedInputState(
-                promptDisplayWidth: shell.promptDisplayWidth,
-                input: currentInput,
-                cursorPosition: currentInput.count,
-                terminalColumns: Int(terminalSize.columns),
-            ),
-        )
-    }
-
-    private func moveCursorToRenderedInputStart(
-        _ state: TerminalRenderedInputState,
-    ) {
-        send("\r")
-        let rows = state.cursorLineOffset - renderedHiddenLineCount
-        guard rows > 0 else { return }
-        send("\u{1B}[\(rows)A\r")
-    }
-
-    private func clearRenderedBlock() {
-        send("\u{1B}[J")
-    }
-
-    private func moveCursor(
-        from current: TerminalRenderedInputState,
-        to target: TerminalRenderedInputState,
-    ) {
+    private func moveCursor(from current: TerminalRenderedInputState, to target: TerminalRenderedInputState) {
         let rowDelta = current.cursorLineOffset - target.cursorLineOffset
         if rowDelta > 0 {
             send("\u{1B}[\(rowDelta)A")
         } else if rowDelta < 0 {
             send("\u{1B}[\(-rowDelta)B")
         }
-
         send("\u{1B}[\(target.cursorColumn)G")
     }
 
@@ -737,45 +443,15 @@ actor Engine {
     private var elapsedMilliseconds: UInt64 {
         UInt64(max(0, Date().timeIntervalSince(startedAt) * 1000))
     }
-
-    private func handleMeta(_ byte: UInt8) {
-        switch terminalMetaEditingAction(for: byte) {
-        case .moveBackwardWord:
-            moveCursorBackwardWord()
-
-        case .moveForwardWord:
-            moveCursorForwardWord()
-
-        case .deleteBackwardWord:
-            deleteBackwardWord()
-
-        case .deleteForwardWord:
-            deleteForwardWord()
-
-        case nil:
-            break
-        }
-    }
 }
 
-private func shellDebugLog(
-    _ category: TerminalDebugCategory,
-    _ message: @autoclosure () -> String,
-) {
-    guard TerminalDebugLog.isEnabled else { return }
-    guard TerminalDebugLog.categories.contains(category) else { return }
+private func shellDebugLog(_ category: TerminalDebugCategory, _ message: @autoclosure () -> String) {
+    guard TerminalDebugLog.isEnabled, TerminalDebugLog.categories.contains(category) else { return }
     TerminalDebugLog.sink("[ShellCraftKit] \(message())")
 }
 
-private func shellDebugDescribe(_ string: String?) -> String {
-    guard let string else { return "nil" }
-    let truncated = String(string.prefix(96))
-    let escaped = truncated
-        .replacingOccurrences(of: "\\", with: "\\\\")
-        .replacingOccurrences(of: "\u{1B}", with: "\\e")
-        .replacingOccurrences(of: "\n", with: "\\n")
-        .replacingOccurrences(of: "\r", with: "\\r")
-        .replacingOccurrences(of: "\t", with: "\\t")
-    let suffix = string.count > truncated.count ? "..." : ""
-    return "\"\(escaped)\(suffix)\""
+private func shellDebugDescribe(_ string: String) -> String {
+    let prefix = string.prefix(96)
+    let quoted = String(prefix).debugDescription
+    return prefix.endIndex < string.endIndex ? "\(quoted)..." : quoted
 }

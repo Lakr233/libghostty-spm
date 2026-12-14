@@ -1,14 +1,3 @@
-//
-//  TerminalPasteboardContent.swift
-//  libghostty-spm
-//
-//  Reference:
-//  - ghostty-org/ghostty
-//  - macos/Sources/Helpers/NSPasteboard+Extension.swift
-//    (`getOpinionatedStringContents`: URLs first — file URLs paste as
-//    escaped paths, others verbatim — then the string)
-//
-
 import Foundation
 import UniformTypeIdentifiers
 
@@ -18,33 +7,13 @@ import UniformTypeIdentifiers
     import AppKit
 #endif
 
-/// What a paste hands the terminal, read off the general pasteboard the way
-/// Ghostty's macOS app reads it: files as shell-escaped paths, text as-is.
-///
-/// Two readers, deliberately kept apart:
-///
-/// - ``text(from:)`` is what ghostty's `read_clipboard` callback uses. It
-///   serves the paste binding *and* a program's OSC 52 read, so it has no
-///   side effects and never touches the disk.
-/// - ``files(from:completion:)`` (UIKit) is for a host-driven paste when the
-///   pasteboard holds raw image or document data with no path at all — a
-///   screenshot, a photo, a file copied out of Files. That data is staged as
-///   a file first (``TerminalFileStaging``) so the paste lands as a path a
-///   program can open; a program asking for "the clipboard" must never
-///   trigger that write.
+/// Reads pasteboard payloads for the terminal: file URLs as shell-escaped paths,
+/// other URLs and strings verbatim, and (on UIKit) raw image/document data staged via
+/// ``TerminalFileStaging``.
 public enum TerminalPasteboardContent {
-    /// Upstream's `getOpinionatedStringContents`, as the one rule every
-    /// reader applies: URLs first — a file URL as its shell-escaped path,
-    /// any other verbatim — then the string. The order matters: a file
-    /// copied in Finder or Files carries both its URL and its display name
-    /// as the string, and taking the string first pasted the name.
-    ///
-    /// A link that is only the string read as one is not a link: UIKit
-    /// offers `public.url` for any text that starts like a scheme
-    /// (`Worker: 04`, `C:\path`), and since iOS 17 that parse
-    /// percent-encodes whatever is not legal in a URL instead of failing,
-    /// so the whole text pasted as `Worker:%2004%0A…`. Such a URL is
-    /// dropped and the string pastes as it was copied.
+    /// Matches Ghostty's `getOpinionatedStringContents`: URLs first (file URLs shell-escaped),
+    /// then the string, dropping iOS 17+ synthetic `public.url` coercions of scheme-like text
+    /// such as `Worker: 04`.
     static func text(string: String?, urls: [URL]) -> String? {
         let urls = urls.filter { url in
             url.isFileURL || string.map { !isReading(of: $0, url) } ?? true
@@ -58,45 +27,32 @@ public enum TerminalPasteboardContent {
         return string
     }
 
-    /// Whether `url` spells nothing but `string`: the two match once each
-    /// is percent-decoded, which undoes whichever encoding the parse chose.
-    /// A string that is no valid encoding (`50% off`) compares as written.
-    static func isReading(of string: String, _ url: URL) -> Bool {
-        func decoded(_ text: String) -> String {
-            (text.removingPercentEncoding ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return decoded(url.absoluteString) == decoded(string)
+    private static func isReading(of string: String, _ url: URL) -> Bool {
+        let urlText = (url.absoluteString.removingPercentEncoding ?? url.absoluteString)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawText = (string.removingPercentEncoding ?? string)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return urlText == rawText
     }
 
     #if canImport(UIKit)
-        /// Where pasted data with no path of its own is written. Forwards to
-        /// ``TerminalFileStaging/directory``, which drops share.
+        /// Directory where pasted data without a file path is staged.
+        /// Forwards to ``TerminalFileStaging/directory``.
         @MainActor
         public static var fileDirectory: URL {
             get { TerminalFileStaging.directory }
             set { TerminalFileStaging.directory = newValue }
         }
 
-        /// Whether a paste would deliver anything — what ``text(from:)`` or
-        /// ``files(from:completion:)`` would; the edit menu asks this on
-        /// every validation, so it stays on cheap pasteboard queries.
         static func hasContent(_ pasteboard: UIPasteboard = .general) -> Bool {
-            if pasteboard.hasStrings || pasteboard.hasURLs || pasteboard.hasImages {
-                return true
-            }
-            if pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier]) {
-                return true
-            }
-            return TerminalFileStaging.fileType(among: pasteboard.types) != nil
+            hasText(in: pasteboard)
+                || pasteboard.hasImages
+                || TerminalFileStaging.fileType(among: pasteboard.types) != nil
         }
 
-        /// The pasteboard as text — see ``text(string:urls:)``. No side
-        /// effects.
         static func text(from pasteboard: UIPasteboard = .general) -> String? {
             let general = pasteboard.hasURLs ? (pasteboard.urls ?? []) : []
-            // `hasURLs`/`urls` cover `public.url`; a file copied in Finder
-            // (Catalyst) or Files lands as `public.file-url`, which they do
-            // not report, so that representation is read on its own.
+            // `hasURLs`/`urls` omit `public.file-url` (Finder on Catalyst, Files on iOS), so read it separately.
             let files = general.contains(where: \.isFileURL) ? [] : fileURLs(in: pasteboard)
             let urls = files + general
             if !urls.isEmpty {
@@ -105,37 +61,25 @@ public enum TerminalPasteboardContent {
             return text(string: pasteboard.hasStrings ? pasteboard.string : nil, urls: urls)
         }
 
-        /// Whether ``text(from:)`` would find anything, asked through the
-        /// pasteboard's detection API, which reads no contents (and so
-        /// raises no paste prompt).
+        /// Uses detection-only pasteboard queries to avoid triggering the iOS paste prompt.
         static func hasText(in pasteboard: UIPasteboard = .general) -> Bool {
             pasteboard.hasStrings
                 || pasteboard.hasURLs
                 || pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier])
         }
 
-        /// Every item's `public.file-url`, whatever form the pasteboard
-        /// stored it in.
         static func fileURLs(in pasteboard: UIPasteboard) -> [URL] {
             pasteboard.items.compactMap { item -> URL? in
-                guard let value = item[UTType.fileURL.identifier] else { return nil }
-                if let url = value as? URL {
-                    return url
+                switch item[UTType.fileURL.identifier] {
+                case let url as URL: url
+                case let data as Data: URL(dataRepresentation: data, relativeTo: nil)
+                case let string as String: URL(string: string)
+                default: nil
                 }
-                if let data = value as? Data {
-                    return URL(dataRepresentation: data, relativeTo: nil)
-                }
-                if let string = value as? String {
-                    return URL(string: string)
-                }
-                return nil
             }
             .filter(\.isFileURL)
         }
 
-        /// Image or document data on the pasteboard, staged under
-        /// ``fileDirectory`` and returned as space-joined shell-escaped
-        /// paths, or `nil` when there is none. Completes on the main queue.
         @MainActor
         static func files(
             from pasteboard: UIPasteboard = .general,
@@ -149,9 +93,7 @@ public enum TerminalPasteboardContent {
                 TerminalFileStaging.stage(items, completion: completion)
                 return
             }
-            // A pasteboard that advertises an image without offering it
-            // through an item provider: take the encoded bytes when it has
-            // them, decode through `UIImage` only as a last resort.
+            // Fallback when the pasteboard advertises an image without an item provider.
             guard pasteboard.hasImages else {
                 completion(nil)
                 return
@@ -171,7 +113,6 @@ public enum TerminalPasteboardContent {
         }
 
     #elseif canImport(AppKit)
-        /// The pasteboard as text — see ``text(string:urls:)``.
         static func text(from pasteboard: NSPasteboard = .general) -> String? {
             text(
                 string: pasteboard.string(forType: .string),
@@ -179,10 +120,29 @@ public enum TerminalPasteboardContent {
             )
         }
 
-        /// Whether ``text(from:)`` would find anything, without reading it.
         static func hasText(in pasteboard: NSPasteboard = .general) -> Bool {
             pasteboard.availableType(from: [.string]) != nil
                 || pasteboard.canReadObject(forClasses: [NSURL.self])
         }
     #endif
+}
+
+enum TerminalShellEscape {
+    /// Matches Ghostty's `Shell.escape`. Works on scalars (not graphemes) because a combining
+    /// mark after a space folds into one `Character`, yet the shell still splits on the space.
+    private static let escapedCharacters: Set<Unicode.Scalar> = [
+        "\\", " ", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "'", "`",
+        "!", "#", "$", "&", ";", "|", "*", "?", "\t",
+    ]
+
+    static func escape(_ string: String) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in string.unicodeScalars {
+            if escapedCharacters.contains(scalar) {
+                result.append("\\")
+            }
+            result.append(scalar)
+        }
+        return String(result)
+    }
 }

@@ -6,8 +6,7 @@
 import CoreGraphics
 import Foundation
 
-/// Selection positions are terminal cells, never UTF-16 or Unicode scalar offsets.
-/// Rows are absolute screen rows (including scrollback); geometry is in view points.
+/// Cell-based selection grid (absolute screen rows; geometry in view points).
 struct TerminalSelectionGrid: Equatable {
     let columns: Int
     let rows: Int
@@ -20,13 +19,8 @@ struct TerminalSelectionGrid: Equatable {
         else { return nil }
         columns = Int(metrics.columns)
         rows = Int(metrics.rows)
-        cellSize = CGSize(
-            width: CGFloat(metrics.cellWidthPixels) / scale,
-            height: CGFloat(metrics.cellHeightPixels) / scale,
-        )
-        // Both values include top padding. Their difference is an integer
-        // number of rows plus the font's baseline offset from the cell bottom.
-        // This also works when padding is larger than one cell.
+        cellSize = CGSize(width: CGFloat(metrics.cellWidthPixels) / scale, height: CGFloat(metrics.cellHeightPixels) / scale)
+        // Both values include top padding; their difference mod cellHeight recovers the font's baseline offset.
         let delta = imeBottom - firstBaseline.y
         let baseline = delta - floor((delta + 0.0001) / cellSize.height) * cellSize.height
         origin = CGPoint(x: firstBaseline.x, y: firstBaseline.y - cellSize.height + baseline)
@@ -46,10 +40,7 @@ struct TerminalSelectionGrid: Equatable {
         )
     }
 
-    /// One rect per visible row of `range`. With `textCells` (a row's
-    /// occupied cells, nil for a blank row) each rect covers only the text
-    /// in it, so the padding a TUI paints around its lines, which a copy
-    /// leaves out (`TerminalCopyText`), is not shown as selected either.
+    /// One rect per visible row of `range`, optionally clipped to each row's occupied `textCells`.
     func rects(
         for range: ClosedRange<Int>,
         viewportOffset: Int,

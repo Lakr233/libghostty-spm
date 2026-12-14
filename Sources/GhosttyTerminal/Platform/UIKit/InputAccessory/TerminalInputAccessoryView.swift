@@ -5,6 +5,8 @@
 
 #if canImport(UIKit)
     #if !targetEnvironment(macCatalyst)
+        import CoreGraphics
+        import Foundation
         import UIKit
 
         @MainActor
@@ -15,34 +17,23 @@
                 didSet { refreshContent() }
             }
 
-            private let barHeight: CGFloat = 52
-            private let buttonSize: CGFloat = 36
+            private static let barHeight: CGFloat = 52
+            private static let buttonSize: CGFloat = 36
+            private static var preferredHeight: CGFloat {
+                if #available(iOS 26, *) { barHeight + 8 } else { barHeight }
+            }
 
-            private lazy var blurView = UIVisualEffectView(
-                effect: makeBarEffect(),
-            )
+            private let blurView = UIVisualEffectView(effect: makeBarEffect())
             private let scrollView = UIScrollView()
             private let stackView = UIStackView()
-            private var blurLeadingConstraint: NSLayoutConstraint?
-            private var blurTrailingConstraint: NSLayoutConstraint?
-            private var blurTopConstraint: NSLayoutConstraint?
-            private var blurBottomConstraint: NSLayoutConstraint?
             private var keyButtons: [AccessoryButton] = []
             private var modifierButtons: [(TerminalStickyModifierState.Modifier, AccessoryButton)] = []
 
             init(terminalView: UITerminalView) {
                 self.terminalView = terminalView
-                super.init(
-                    frame: CGRect(
-                        x: 0,
-                        y: 0,
-                        width: 0,
-                        height: Self.preferredHeight(for: barHeight),
-                    ),
-                )
+                super.init(frame: CGRect(x: 0, y: 0, width: 0, height: Self.preferredHeight))
                 autoresizingMask = .flexibleWidth
                 setupViews()
-                applyBarChrome()
                 refreshContent()
                 terminalView.stickyModifiers.onBarChange = { [weak self] in
                     self?.refreshContent()
@@ -55,23 +46,14 @@
             }
 
             override var intrinsicContentSize: CGSize {
-                CGSize(width: UIView.noIntrinsicMetric, height: preferredHeight)
+                CGSize(width: UIView.noIntrinsicMetric, height: Self.preferredHeight)
             }
 
             func refreshContent() {
                 let hasMarkedText = terminalView?.inputHandler.hasMarkedText ?? false
-                let ctrlActivation = terminalView?.stickyModifiers.ctrl ?? .inactive
-                let altActivation = terminalView?.stickyModifiers.alt ?? .inactive
-                let commandActivation = terminalView?.stickyModifiers.command ?? .inactive
-
                 keyButtons.forEach { $0.applyRegularStyle(style) }
-
                 for (modifier, button) in modifierButtons {
-                    let activation = switch modifier {
-                    case .ctrl: ctrlActivation
-                    case .alt: altActivation
-                    case .command: commandActivation
-                    }
+                    let activation = terminalView?.stickyModifiers[modifier] ?? .inactive
                     button.applyModifierStyle(activation, isDisabled: hasMarkedText, style: style)
                 }
             }
@@ -85,7 +67,9 @@
                 modifierButtons.removeAll()
 
                 let items = terminalView?.inputAccessoryItems ?? TerminalInputAccessoryItem.defaultItems
-                addArrangedViews(items.map(makeView(for:)))
+                for item in items {
+                    stackView.addArrangedSubview(makeView(for: item))
+                }
                 refreshContent()
             }
 
@@ -94,24 +78,26 @@
 
                 blurView.translatesAutoresizingMaskIntoConstraints = false
                 blurView.clipsToBounds = true
+                blurView.layer.cornerCurve = .continuous
                 addSubview(blurView)
 
-                let leading = blurView.leadingAnchor.constraint(equalTo: leadingAnchor)
-                let trailing = blurView.trailingAnchor.constraint(equalTo: trailingAnchor)
-                let top = blurView.topAnchor.constraint(equalTo: topAnchor)
-                let bottom = blurView.bottomAnchor.constraint(equalTo: bottomAnchor)
-                blurLeadingConstraint = leading
-                blurTrailingConstraint = trailing
-                blurTopConstraint = top
-                blurBottomConstraint = bottom
-
-                NSLayoutConstraint.activate([
-                    leading,
-                    trailing,
-                    top,
-                    bottom,
-                    blurView.heightAnchor.constraint(equalToConstant: barHeight),
-                ])
+                var blurConstraints = [blurView.heightAnchor.constraint(equalToConstant: Self.barHeight)]
+                if #available(iOS 26, *) {
+                    blurView.layer.cornerRadius = Self.barHeight / 2
+                    blurConstraints += [
+                        blurView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                        blurView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                        blurView.topAnchor.constraint(equalTo: topAnchor),
+                    ]
+                } else {
+                    blurConstraints += [
+                        blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                        blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                        blurView.topAnchor.constraint(equalTo: topAnchor),
+                        blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                    ]
+                }
+                NSLayoutConstraint.activate(blurConstraints)
 
                 scrollView.translatesAutoresizingMaskIntoConstraints = false
                 scrollView.showsHorizontalScrollIndicator = false
@@ -135,20 +121,13 @@
 
                 NSLayoutConstraint.activate([
                     stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 10),
-                    stackView.trailingAnchor.constraint(
-                        equalTo: scrollView.contentLayoutGuide.trailingAnchor,
-                        constant: -10,
-                    ),
+                    stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -10),
                     stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
                     stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
                     stackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
                 ])
 
                 rebuildContent()
-            }
-
-            private func addArrangedViews(_ views: [UIView]) {
-                views.forEach { stackView.addArrangedSubview($0) }
             }
 
             private func makeDivider() -> UIView {
@@ -164,110 +143,45 @@
             }
 
             private func makeView(for item: TerminalInputAccessoryItem) -> UIView {
-                // Titles and glyphs come from the item itself
-                // (`TerminalInputAccessoryItem.title` / `.systemImage`) so hosts
-                // that render their own picker UI stay in sync with the bar.
-                let title = item.title ?? ""
                 switch item {
-                case .ctrl:
-                    return makeTrackedModifierButton(title: title, systemImage: item.systemImage ?? "", modifier: .ctrl)
-
-                case .alt:
-                    return makeTrackedModifierButton(title: title, systemImage: item.systemImage ?? "", modifier: .alt)
-
-                case .command:
-                    return makeTrackedModifierButton(title: title, systemImage: item.systemImage ?? "", modifier: .command)
-
-                case .esc:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .esc)
-
-                case .tab:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .tab)
-
-                case .arrowLeft:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .arrowLeft)
-
-                case .arrowUp:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .arrowUp)
-
-                case .arrowDown:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .arrowDown)
-
-                case .arrowRight:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .arrowRight)
-
-                case let .symbol(symbol), let .presentedSymbol(symbol, _):
-                    return makeTrackedKeyButton(title: title, presentation: item.presentation, key: .symbol(symbol))
-
-                case .paste:
-                    return makeTrackedKeyButton(title: title, systemImage: item.systemImage, key: .paste)
-
-                case .divider:
-                    return makeDivider()
+                case .ctrl: makeModifierButton(item: item, modifier: .ctrl)
+                case .alt: makeModifierButton(item: item, modifier: .alt)
+                case .command: makeModifierButton(item: item, modifier: .command)
+                case .divider: makeDivider()
+                default: makeKeyButton(item: item)
                 }
             }
 
-            private func makeTrackedModifierButton(
-                title: String,
-                systemImage: String,
+            private func makeModifierButton(
+                item: TerminalInputAccessoryItem,
                 modifier: TerminalStickyModifierState.Modifier,
             ) -> AccessoryButton {
-                let button = makeModifierButton(
-                    title: title,
-                    systemImage: systemImage,
-                    modifier: modifier,
-                )
+                let button = AccessoryButton(size: Self.buttonSize) { [weak terminalView] in
+                    terminalView?.stickyModifiers.toggle(modifier)
+                }
+                button.accessibilityLabel = item.title ?? ""
+                button.setImage(UIImage(systemName: item.systemImage ?? ""), for: .normal)
                 modifierButtons.append((modifier, button))
                 return button
             }
 
-            private func makeTrackedKeyButton(
-                title: String,
-                presentation: TerminalInputAccessoryItemPresentation? = nil,
-                systemImage: String? = nil,
-                key: TerminalInputBarKey,
-            ) -> AccessoryButton {
-                let button = makeKeyButton(title: title, presentation: presentation, systemImage: systemImage, key: key)
-                keyButtons.append(button)
-                return button
-            }
-
-            private func makeModifierButton(
-                title: String,
-                systemImage: String,
-                modifier: TerminalStickyModifierState.Modifier,
-            ) -> AccessoryButton {
-                let button = AccessoryButton(size: buttonSize) { [weak terminalView] in
-                    terminalView?.stickyModifiers.toggle(modifier)
-                }
-                button.accessibilityLabel = title
-                button.setImage(UIImage(systemName: systemImage), for: .normal)
-                return button
-            }
-
-            private func makeKeyButton(
-                title: String,
-                presentation: TerminalInputAccessoryItemPresentation? = nil,
-                systemImage: String? = nil,
-                key: TerminalInputBarKey,
-            ) -> AccessoryButton {
+            private func makeKeyButton(item: TerminalInputAccessoryItem) -> AccessoryButton {
+                let title = item.title ?? ""
+                let systemImage = item.systemImage
+                let presentation = item.presentation
                 let image: UIImage? = if case let .image(image, _) = presentation { image } else { nil }
-                // A text key widens into a capsule for a label longer than
-                // the circle holds; a glyph or image key stays round.
                 let fitsTitle = systemImage == nil && image == nil
-                let button = AccessoryButton(size: buttonSize, fitsTitle: fitsTitle) { [weak terminalView] in
-                    terminalView?.handleInputBarKey(key)
+                let button = AccessoryButton(size: Self.buttonSize, fitsTitle: fitsTitle) { [weak terminalView] in
+                    terminalView?.handleInputBarItem(item)
                 }
                 button.accessibilityLabel = title
 
                 if let systemImage {
                     button.setImage(UIImage(systemName: systemImage), for: .normal)
                 } else if let image, image.isSymbolImage {
-                    // An SF Symbol is a glyph, drawn like the built-in keys';
-                    // filled, it swelled into a blot of the tint color.
+                    // SF Symbol renders as a centered glyph rather than filling the circle.
                     button.setImage(image, for: .normal)
                 } else if let image {
-                    // The picture fills the circle, cropped by its corners.
                     button.contentHorizontalAlignment = .fill
                     button.contentVerticalAlignment = .fill
                     button.imageView?.contentMode = .scaleAspectFill
@@ -277,8 +191,6 @@
                     var configuration = UIButton.Configuration.plain()
                     configuration.baseForegroundColor = .label
                     configuration.title = label
-                    // One line, never wrapped: the capsule widens to the
-                    // whole label instead.
                     configuration.titleLineBreakMode = .byClipping
                     configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
                     configuration.attributedTitle = AttributedString(
@@ -290,24 +202,12 @@
                     button.configuration = configuration
                 }
 
+                keyButtons.append(button)
                 return button
             }
 
-            private var preferredHeight: CGFloat {
-                Self.preferredHeight(for: barHeight)
-            }
-
-            private var currentOuterPadding: UIEdgeInsets {
-                if #available(iOS 26, *) {
-                    UIEdgeInsets(top: 0, left: 8, bottom: 8, right: 8)
-                } else {
-                    .zero
-                }
-            }
-
-            private func makeBarEffect() -> UIVisualEffect {
-                // visionOS windows are glass already and the SDK has no
-                // `UIGlassEffect`; the blur is the bar's chrome there.
+            private static func makeBarEffect() -> UIVisualEffect {
+                // visionOS SDK lacks UIGlassEffect.
                 #if !os(visionOS)
                     if #available(iOS 26, *) {
                         let effect = UIGlassEffect(style: .regular)
@@ -317,50 +217,12 @@
                 #endif
                 return UIBlurEffect(style: .systemUltraThinMaterial)
             }
-
-            private func applyBarChrome() {
-                let padding = currentOuterPadding
-                blurLeadingConstraint?.constant = padding.left
-                blurTrailingConstraint?.constant = -padding.right
-                blurTopConstraint?.constant = padding.top
-                blurBottomConstraint?.isActive = !isFloatingBarLayout
-
-                blurView.effect = makeBarEffect()
-                blurView.layer.cornerCurve = .continuous
-                blurView.layer.cornerRadius = if #available(iOS 26, *) {
-                    barHeight / 2
-                } else {
-                    0
-                }
-
-                invalidateIntrinsicContentSize()
-            }
-
-            private var isFloatingBarLayout: Bool {
-                if #available(iOS 26, *) {
-                    true
-                } else {
-                    false
-                }
-            }
-
-            private static func preferredHeight(for barHeight: CGFloat) -> CGFloat {
-                if #available(iOS 26, *) {
-                    barHeight + 8
-                } else {
-                    barHeight
-                }
-            }
         }
 
         private final class AccessoryButton: UIButton {
-            private let size: CGFloat
-            private let handler: () -> Void
             private let lockIndicator = UIView()
 
             init(size: CGFloat, fitsTitle: Bool = false, handler: @escaping () -> Void) {
-                self.size = size
-                self.handler = handler
                 super.init(frame: .zero)
 
                 translatesAutoresizingMaskIntoConstraints = false
@@ -398,9 +260,7 @@
                     lockIndicator.heightAnchor.constraint(equalToConstant: 3),
                 ])
 
-                addAction(UIAction { [weak self] _ in
-                    self?.handler()
-                }, for: .touchUpInside)
+                addAction(UIAction { _ in handler() }, for: .touchUpInside)
             }
 
             @available(*, unavailable)

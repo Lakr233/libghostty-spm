@@ -4,6 +4,8 @@
 //
 
 #if canImport(UIKit)
+    import CoreGraphics
+    import QuartzCore
     import UIKit
 
     /// Transparent terminal-local selection chrome. Only handles intercept hits.

@@ -4,6 +4,8 @@
 //
 
 #if canImport(UIKit)
+    import CoreGraphics
+    import ObjectiveC
     import UIKit
 
     extension UITerminalView {
@@ -27,32 +29,12 @@
             beginTouchSelection(at: point, selectAll: true)
         }
 
-        /// A paste has to reach the surface as a paste.
-        ///
-        /// `UIResponder`'s default implementation for a `UIKeyInput` conformer
-        /// pastes by calling `insertText(_:)`, and that path now encodes text
-        /// as key input — which strips the bracketed-paste markers a shell
-        /// relies on to tell pasted text from typing. A pasted command with
-        /// newlines would run line by line instead of landing in the edit
-        /// buffer. Taking the action ourselves routes it through ghostty's
-        /// own paste binding (`pasteFromPasteboard`), where the text path,
-        /// the mode 2004 wrapping, and paste protection all live.
+        /// Route paste through Ghostty's paste binding (bracketed paste + paste protection)
+        /// rather than UIResponder's default `insertText(_:)` key-path fallback.
         @IBAction override open func paste(_: Any?) {
             pasteFromPasteboard()
         }
 
-        /// Every host-driven paste — the edit menu, the accessory bar's
-        /// button — of text enters through ghostty's own paste binding, the
-        /// pipeline a hardware Cmd+V already used: the `read_clipboard`
-        /// callback reads the pasteboard, and paste protection gets to ask
-        /// before an unsafe paste lands.
-        ///
-        /// A pasteboard holding only image or document data is the one case
-        /// handled here: the data is written to a file and its escaped path
-        /// goes straight to the text path. A path carries nothing paste
-        /// protection weighs (no line breaks, no control characters), and a
-        /// program's own clipboard read must never write a file — so that
-        /// work belongs to the host's button, not the callback.
         func pasteFromPasteboard() {
             dismissTouchSelection()
             if inputHandler.hasMarkedText {
@@ -72,10 +54,7 @@
             }
         }
 
-        override open func canPerformAction(
-            _ action: Selector,
-            withSender sender: Any?,
-        ) -> Bool {
+        override open func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if usesInlineTextSelection, action == #selector(select(_:)) || action == #selector(selectAll(_:)) {
                 return surface != nil && touchSelection.menuPoint != nil
                     && (action == #selector(selectAll(_:)) || touchSelection.range == nil)
@@ -105,7 +84,6 @@
                 mouseCaptured: surface?.isMouseCaptured == true,
             ) else { return nil }
             guard selectionMenuPoint(at: location) != nil else { return nil }
-
             return selectionContextMenuConfiguration(at: location)
         }
     }

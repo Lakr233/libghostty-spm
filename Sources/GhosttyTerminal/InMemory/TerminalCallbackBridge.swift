@@ -14,79 +14,53 @@ struct TerminalLinkProbe {
     var opened = false
 }
 
-/// Dispatches C runtime callbacks to a ``TerminalSurfaceViewDelegate``.
-///
-/// An instance of this class is passed as the `userdata` pointer in the
-/// surface config so that Ghostty callbacks can route actions back to
-/// the owning view.
+/// Dispatches Ghostty C runtime callbacks to a ``TerminalSurfaceViewDelegate``.
 @MainActor
 final class TerminalCallbackBridge {
     weak var delegate: (any TerminalSurfaceViewDelegate)?
-    /// Raw surface pointer for use in C callbacks (e.g. clipboard).
     nonisolated(unsafe) var rawSurface: ghostty_surface_t?
     var scrollbar: TerminalScrollbar?
-    /// The scrollbar changed: system scrolling sizes its scroll view by it.
     var onScrollbarChange: (() -> Void)?
     var onCellSizeChange: ((UInt32, UInt32) -> Void)?
     var onRenderRequest: (() -> Void)?
     var onMouseShape: ((ghostty_action_mouse_shape_e) -> Void)?
     var onConfigChange: (() -> Void)?
-    /// Set while a view moves Ghostty's pointer to ask for the link under
-    /// it: the hover it causes stays here. Ghostty sets the pointer shape
-    /// over a link whatever `link-previews` says, and reports the link's
-    /// URL only while `link-previews` previews it.
     var linkProbe: TerminalLinkProbe?
 
     init(delegate: (any TerminalSurfaceViewDelegate)? = nil) {
         self.delegate = delegate
     }
 
-    func handleAction(_ action: ghostty_action_s) {
+    @discardableResult
+    func handleAction(_ action: ghostty_action_s) -> Bool {
         switch action.tag {
         case GHOSTTY_ACTION_SET_TITLE:
-            let titlePointer: UnsafePointer<CChar>? = action.action.set_title.title
-            if let cStr = titlePointer {
-                let title = String(cString: cStr)
-                TerminalDebugLog.log(
-                    .actions,
-                    "callback action=set_title title=\(TerminalDebugLog.describe(title))",
-                )
-                (delegate as? any TerminalSurfaceTitleDelegate)?
-                    .terminalDidChangeTitle(title)
-            }
+            let title = String(cString: action.action.set_title.title)
+            TerminalDebugLog.log(.actions, "callback action=set_title title=\(TerminalDebugLog.describe(title))")
+            (delegate as? any TerminalSurfaceTitleDelegate)?.terminalDidChangeTitle(title)
 
         case GHOSTTY_ACTION_CELL_SIZE:
             let cellSize = action.action.cell_size
-            TerminalDebugLog.log(
-                .actions,
-                "callback action=cell_size width=\(cellSize.width) height=\(cellSize.height)",
-            )
+            TerminalDebugLog.log(.actions, "callback action=cell_size width=\(cellSize.width) height=\(cellSize.height)")
             onCellSizeChange?(cellSize.width, cellSize.height)
 
         case GHOSTTY_ACTION_RING_BELL:
             TerminalDebugLog.log(.actions, "callback action=ring_bell")
-            (delegate as? any TerminalSurfaceBellDelegate)?
-                .terminalDidRingBell()
+            (delegate as? any TerminalSurfaceBellDelegate)?.terminalDidRingBell()
 
         case GHOSTTY_ACTION_RENDER:
             TerminalDebugLog.log(.render, "callback action=render")
             onRenderRequest?()
 
         case GHOSTTY_ACTION_CONFIG_CHANGE:
-            // Colors/theme may have changed (e.g. on system appearance
-            // toggle). Ghostty applies the new config internally but won't
-            // repaint until the next frame — request one so the refreshed
-            // theme is visible without waiting for input or layout.
+            // Ghostty applies the new config internally without triggering a repaint.
             TerminalDebugLog.log(.actions, "callback action=config_change")
             onRenderRequest?()
-            // The surface has just re-derived its font size from the new
-            // config, which may have moved it (`TerminalFontSize`).
             onConfigChange?()
 
         case GHOSTTY_ACTION_PROGRESS_REPORT:
             let report = action.action.progress_report
             let state = TerminalProgressState(report.state) ?? .set
-            // int8_t -1 signals "no progress provided" — surface as nil.
             let percent: Int? = report.progress < 0 ? nil : Int(report.progress)
             TerminalDebugLog.log(
                 .actions,
@@ -105,29 +79,22 @@ final class TerminalCallbackBridge {
                 .actions,
                 "callback action=color_change kind=\(change.kind) r=\(payload.r) g=\(payload.g) b=\(payload.b)",
             )
-            (delegate as? any TerminalSurfaceColorChangeDelegate)?
-                .terminalDidChangeColor(change)
+            (delegate as? any TerminalSurfaceColorChangeDelegate)?.terminalDidChangeColor(change)
 
         case GHOSTTY_ACTION_COMMAND_FINISHED:
             let finished = action.action.command_finished
-            // int16_t -1 signals unknown exit code.
             let exit: Int? = finished.exit_code < 0 ? nil : Int(finished.exit_code)
             TerminalDebugLog.log(
                 .actions,
                 "callback action=command_finished exit=\(exit.map { "\($0)" } ?? "nil") duration_ns=\(finished.duration)",
             )
             (delegate as? any TerminalSurfaceCommandFinishedDelegate)?
-                .terminalDidFinishCommand(
-                    exitCode: exit,
-                    durationNanos: finished.duration,
-                )
+                .terminalDidFinishCommand(exitCode: exit, durationNanos: finished.duration)
 
         case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
             let payload = action.action.desktop_notification
-            let titlePointer: UnsafePointer<CChar>? = payload.title
-            let bodyPointer: UnsafePointer<CChar>? = payload.body
-            let title = titlePointer.map { String(cString: $0) } ?? ""
-            let body = bodyPointer.map { String(cString: $0) } ?? ""
+            let title = String(cString: payload.title)
+            let body = String(cString: payload.body)
             TerminalDebugLog.log(
                 .actions,
                 "callback action=desktop_notification title=\(TerminalDebugLog.describe(title)) body=\(TerminalDebugLog.describe(body))",
@@ -136,7 +103,8 @@ final class TerminalCallbackBridge {
                 .terminalDidRequestDesktopNotification(title: title, body: body)
 
         case GHOSTTY_ACTION_OPEN_URL:
-            handleOpenURL(action.action.open_url)
+            // Core falls back to its own opener when false is returned.
+            return handleOpenURL(action.action.open_url)
 
         case GHOSTTY_ACTION_MOUSE_SHAPE:
             let shape = action.action.mouse_shape
@@ -144,47 +112,30 @@ final class TerminalCallbackBridge {
                 if shape == GHOSTTY_MOUSE_SHAPE_POINTER {
                     linkProbe?.found = true
                 }
-                return
+                return false
             }
-            TerminalDebugLog.log(
-                .actions,
-                "callback action=mouse_shape value=\(shape.rawValue)",
-            )
+            TerminalDebugLog.log(.actions, "callback action=mouse_shape value=\(shape.rawValue)")
             onMouseShape?(shape)
             (delegate as? any TerminalSurfaceMouseShapeDelegate)?
                 .terminalDidChangeMouseShape(TerminalMouseShape(shape))
 
         case GHOSTTY_ACTION_MOUSE_OVER_LINK:
             let payload = action.action.mouse_over_link
-            let urlPointer: UnsafePointer<CChar>? = payload.url
-            let url: String? = {
-                guard let ptr = urlPointer, payload.len > 0 else { return nil }
-                let buf = UnsafeBufferPointer(start: ptr, count: Int(payload.len))
-                return String(decoding: buf.map(UInt8.init), as: UTF8.self)
-            }()
+            let url = payload.len > 0 ? decodeUTF8(payload.url, length: Int(payload.len)) : nil
             if linkProbe != nil {
                 linkProbe?.url = url
-                return
+                return false
             }
             TerminalDebugLog.log(
                 .actions,
                 "callback action=mouse_over_link url=\(url.map { TerminalDebugLog.describe($0) } ?? "nil")",
             )
-            (delegate as? any TerminalSurfaceHoverLinkDelegate)?
-                .terminalDidUpdateHoverLink(url)
+            (delegate as? any TerminalSurfaceHoverLinkDelegate)?.terminalDidUpdateHoverLink(url)
 
         case GHOSTTY_ACTION_PWD:
-            let payload = action.action.pwd
-            let pathPointer: UnsafePointer<CChar>? = payload.pwd
-            if let cStr = pathPointer {
-                let pwd = String(cString: cStr)
-                TerminalDebugLog.log(
-                    .actions,
-                    "callback action=pwd pwd=\(TerminalDebugLog.describe(pwd))",
-                )
-                (delegate as? any TerminalSurfacePwdDelegate)?
-                    .terminalDidChangeWorkingDirectory(pwd)
-            }
+            let pwd = String(cString: action.action.pwd.pwd)
+            TerminalDebugLog.log(.actions, "callback action=pwd pwd=\(TerminalDebugLog.describe(pwd))")
+            (delegate as? any TerminalSurfacePwdDelegate)?.terminalDidChangeWorkingDirectory(pwd)
 
         case GHOSTTY_ACTION_SCROLLBAR:
             let payload = action.action.scrollbar
@@ -198,21 +149,13 @@ final class TerminalCallbackBridge {
                 .actions,
                 "callback action=scrollbar total=\(payload.total) offset=\(payload.offset) len=\(payload.len)",
             )
-            (delegate as? any TerminalSurfaceScrollbarDelegate)?
-                .terminalDidUpdateScrollbar(
-                    TerminalScrollbar(
-                        total: payload.total,
-                        offset: payload.offset,
-                        len: payload.len,
-                    ),
-                )
+            (delegate as? any TerminalSurfaceScrollbarDelegate)?.terminalDidUpdateScrollbar(reported)
 
         case GHOSTTY_ACTION_START_SEARCH:
-            let needlePointer: UnsafePointer<CChar>? = action.action.start_search.needle
-            let needle = needlePointer.map { String(cString: $0) }
-            TerminalDebugLog.log(.actions, "callback action=start_search needle=\(TerminalDebugLog.describe(needle ?? ""))")
+            let needle = String(cString: action.action.start_search.needle)
+            TerminalDebugLog.log(.actions, "callback action=start_search needle=\(TerminalDebugLog.describe(needle))")
             (delegate as? any TerminalSurfaceSearchDelegate)?
-                .terminalDidStartSearch(needle: needle?.isEmpty == false ? needle : nil)
+                .terminalDidStartSearch(needle: needle.isEmpty ? nil : needle)
 
         case GHOSTTY_ACTION_END_SEARCH:
             TerminalDebugLog.log(.actions, "callback action=end_search")
@@ -231,36 +174,16 @@ final class TerminalCallbackBridge {
                 .terminalDidUpdateSearchSelected(selected < 0 ? nil : Int(selected))
 
         default:
-            TerminalDebugLog.log(
-                .actions,
-                "callback action=\(TerminalDebugLog.describe(action.tag))",
-            )
+            TerminalDebugLog.log(.actions, "callback action=\(TerminalDebugLog.describe(action.tag))")
         }
+        return false
     }
 
-    /// Hands an activated link to the delegate and says whether the host
-    /// took it.
-    ///
-    /// The answer goes back to Ghostty as the action's return value. A link
-    /// reported unhandled falls to core's own opener (`src/os/open.zig`),
-    /// which on macOS refuses `.unknown` and `.osc8` outright
-    /// (`error.UntrustedLink`), spawns `open` for `.text` and `.html` alone,
-    /// and is unimplemented on iOS: a host that wants links to open must
-    /// take them.
     @discardableResult
     func handleOpenURL(_ payload: ghostty_action_open_url_s) -> Bool {
         let kind = TerminalOpenURLKind(payload.kind)
-        let urlPointer: UnsafePointer<CChar>? = payload.url
-        let url: String = urlPointer.map { ptr in
-            // Ghostty provides a length-prefixed string; respect the
-            // documented length rather than trusting a NUL terminator.
-            let buf = UnsafeBufferPointer(start: ptr, count: Int(payload.len))
-            return String(decoding: buf.map(UInt8.init), as: UTF8.self)
-        } ?? ""
-        TerminalDebugLog.log(
-            .actions,
-            "callback action=open_url kind=\(kind) url=\(TerminalDebugLog.describe(url))",
-        )
+        let url = decodeUTF8(payload.url, length: Int(payload.len))
+        TerminalDebugLog.log(.actions, "callback action=open_url kind=\(kind) url=\(TerminalDebugLog.describe(url))")
         let handled: Bool
         if let handler = delegate as? any TerminalSurfaceOpenURLHandlingDelegate {
             handled = handler.terminalShouldHandleOpenURL(url, kind: kind)
@@ -277,12 +200,8 @@ final class TerminalCallbackBridge {
     }
 
     func handleClose(processAlive: Bool) {
-        TerminalDebugLog.log(
-            .lifecycle,
-            "callback close processAlive=\(processAlive)",
-        )
-        (delegate as? any TerminalSurfaceCloseDelegate)?
-            .terminalDidClose(processAlive: processAlive)
+        TerminalDebugLog.log(.lifecycle, "callback close processAlive=\(processAlive)")
+        (delegate as? any TerminalSurfaceCloseDelegate)?.terminalDidClose(processAlive: processAlive)
     }
 
     func handleClipboardConfirmation(
@@ -295,107 +214,68 @@ final class TerminalCallbackBridge {
             return
         }
         delegate.terminalDidRequestClipboardConfirmation(
-            TerminalClipboardConfirmationRequest(
-                contents: contents,
-                kind: kind,
-                completion: completion,
-            ),
+            TerminalClipboardConfirmationRequest(contents: contents, kind: kind, completion: completion),
         )
     }
 
     // MARK: - Clipboard read confirmation bookkeeping
 
-    /// Guards `pendingClipboardRequests`. Two independent callers can reach
-    /// for the same entry — the host's confirmation UI answering
-    /// (``PendingClipboardRequest/resolve(_:contents:available:)``, normally
-    /// main-actor via `terminalRunOnMain`) and surface teardown denying
-    /// everything outstanding (``denyAllPendingClipboardRequests()``, called
-    /// from `TerminalSurfaceCoordinator.deinit`, which — a `@MainActor`
-    /// class's deinit is `nonisolated` by default — only *assumes* main-actor
-    /// isolation rather than the runtime enforcing it, and that assumption
-    /// silently no-ops in a release build if it's ever wrong). Without a
-    /// real lock, "exactly one of complete/deny fires for every request" was
-    /// a single unsynchronized `Bool` read-then-write on
-    /// ``PendingClipboardRequest``, which is a genuine data race, not just a
-    /// theoretical one, whenever those two callers overlap: both could pass
-    /// the check and both call into libghostty for the same, already-freed
-    /// `apprt.ClipboardRequest*`, corrupting the heap. The lock is held only
-    /// across the map mutation, never across the libghostty call itself.
+    // Guards `pendingClipboardRequests` so each libghostty `ClipboardRequest*` is
+    // answered at most once, even when host UI resolution races surface teardown
+    // (`denyAllPendingClipboardRequests` from `nonisolated deinit`). Held only
+    // around set mutations, never across libghostty calls.
     private let pendingClipboardRequestsLock = NSLock()
+    private nonisolated(unsafe) var pendingClipboardRequests: Set<UInt> = []
 
-    /// Requests awaiting the host's answer, keyed by the opaque
-    /// `apprt.ClipboardRequest` pointer libghostty gave us, guarded by
-    /// `pendingClipboardRequestsLock`. Guarantees "exactly one of
-    /// complete/deny fires for every request" even when the host's
-    /// confirmation UI never answers — see
-    /// ``denyAllPendingClipboardRequests()``.
-    private nonisolated(unsafe) var pendingClipboardRequests: [Int: PendingClipboardRequest] = [:]
-
-    /// Registers a newly received confirm request and returns the token the
-    /// caller resolves once the host answers.
     nonisolated func registerPendingClipboardRequest(_ statePtr: UnsafeMutableRawPointer) -> PendingClipboardRequest {
-        let token = PendingClipboardRequest(statePtr: statePtr, bridge: self)
-        pendingClipboardRequestsLock.lock()
-        pendingClipboardRequests[Int(bitPattern: statePtr)] = token
-        pendingClipboardRequestsLock.unlock()
-        return token
-    }
-
-    /// Atomically removes and returns the pending request for `statePtr`, if
-    /// it is still outstanding. Whichever caller receives the non-nil result
-    /// is the *only* one allowed to answer it — this is what makes "exactly
-    /// one of complete/deny fires" hold even when
-    /// ``PendingClipboardRequest/resolve(_:contents:available:)`` and
-    /// ``denyAllPendingClipboardRequests()`` race for the same request: the
-    /// loser finds nothing left to take and no-ops.
-    fileprivate nonisolated func takePendingClipboardRequest(
-        _ statePtr: UnsafeMutableRawPointer,
-    ) -> PendingClipboardRequest? {
-        pendingClipboardRequestsLock.lock()
-        defer { pendingClipboardRequestsLock.unlock() }
-        return pendingClipboardRequests.removeValue(forKey: Int(bitPattern: statePtr))
-    }
-
-    /// Denies every clipboard-read confirmation still waiting on the host's
-    /// answer. **Must run while `rawSurface` is still the live surface** —
-    /// call before nil-ing it out and before `TerminalSurface.free()`. This
-    /// is the wrapper-level backstop for "exactly one of complete/deny
-    /// fires for every request": a Pane/Session/Window tearing down while a
-    /// confirmation prompt is still open must not leave the requesting
-    /// program hanging forever, regardless of whether the host's own UI
-    /// (``TerminalClipboardConfirmationRequest``) ever answers or is
-    /// released. The map is drained under the lock before any request is
-    /// answered, so a concurrent `resolve` either wins the race for a given
-    /// entry (and this loop never sees it) or loses it (and its own
-    /// `takePendingClipboardRequest` finds nothing) — never both.
-    nonisolated func denyAllPendingClipboardRequests() {
-        pendingClipboardRequestsLock.lock()
-        guard !pendingClipboardRequests.isEmpty else {
-            pendingClipboardRequestsLock.unlock()
-            return
+        pendingClipboardRequestsLock.withLock {
+            _ = pendingClipboardRequests.insert(UInt(bitPattern: statePtr))
         }
-        let tokens = Array(pendingClipboardRequests.values)
-        pendingClipboardRequests.removeAll()
-        pendingClipboardRequestsLock.unlock()
-        for token in tokens {
-            token.forceDeny()
+        return PendingClipboardRequest(statePtr: statePtr, bridge: self)
+    }
+
+    fileprivate nonisolated func takePendingClipboardRequest(_ statePtr: UnsafeMutableRawPointer) -> Bool {
+        pendingClipboardRequestsLock.withLock {
+            pendingClipboardRequests.remove(UInt(bitPattern: statePtr)) != nil
+        }
+    }
+
+    /// Must run before clearing `rawSurface` or freeing the surface.
+    nonisolated func denyAllPendingClipboardRequests() {
+        let pending: [UInt] = pendingClipboardRequestsLock.withLock {
+            guard !pendingClipboardRequests.isEmpty else { return [] }
+            let addresses = Array(pendingClipboardRequests)
+            pendingClipboardRequests.removeAll()
+            return addresses
+        }
+        for address in pending {
+            if let statePtr = UnsafeMutableRawPointer(bitPattern: address) {
+                finishClipboardRequest(statePtr, allowed: false, contents: [], available: [])
+            }
+        }
+    }
+
+    nonisolated func completeClipboardRequest(
+        statePtr: UnsafeMutableRawPointer,
+        contents: [TerminalClipboardContent],
+        available: [String],
+        confirmed: Bool,
+    ) {
+        guard let surface = rawSurface else { return }
+        withClipboardCompletePayload(
+            contents: contents,
+            available: available,
+            confirmed: confirmed,
+            remember: false,
+        ) { complete in
+            ghostty_surface_complete_clipboard_request(surface, complete, statePtr)
         }
     }
 
     #if DEBUG
-        /// Test-only count of ``finishClipboardRequest`` invocations, guarded
-        /// by `pendingClipboardRequestsLock`. Exists because a live
-        /// `ghostty_surface_t` isn't available in unit tests, so
-        /// "exactly one of complete/deny fires per request" — including
-        /// under the ``resolve(_:contents:available:)`` /
-        /// ``denyAllPendingClipboardRequests()`` race this file's locking
-        /// exists to prevent — needs some observable signal other than the
-        /// (untestable) libghostty call itself.
         private nonisolated(unsafe) var _testHooks_clipboardAnswerCount = 0
         var testHooks_clipboardAnswerCount: Int {
-            pendingClipboardRequestsLock.lock()
-            defer { pendingClipboardRequestsLock.unlock() }
-            return _testHooks_clipboardAnswerCount
+            pendingClipboardRequestsLock.withLock { _testHooks_clipboardAnswerCount }
         }
     #endif
 
@@ -406,9 +286,7 @@ final class TerminalCallbackBridge {
         available: [String],
     ) {
         #if DEBUG
-            pendingClipboardRequestsLock.lock()
-            _testHooks_clipboardAnswerCount += 1
-            pendingClipboardRequestsLock.unlock()
+            pendingClipboardRequestsLock.withLock { _testHooks_clipboardAnswerCount += 1 }
         #endif
 
         guard let surface = rawSurface else {
@@ -422,34 +300,17 @@ final class TerminalCallbackBridge {
             return
         }
 
-        withClipboardCompletePayload(
+        completeClipboardRequest(
+            statePtr: statePtr,
             contents: contents,
             available: available,
             confirmed: true,
-            remember: false,
-        ) { complete in
-            ghostty_surface_complete_clipboard_request(surface, complete, statePtr)
-        }
+        )
         TerminalDebugLog.log(.input, "clipboard confirm allowed")
     }
 }
 
-/// Tracks one clipboard-read confirmation from request to answer. Resolves
-/// at most once: a second `resolve`/`forceDeny` call (e.g. the host answers
-/// after the wrapper already denied at teardown) is a documented no-op, not
-/// a double free of libghostty's request state. "At most once" is enforced
-/// by `TerminalCallbackBridge.takePendingClipboardRequest(_:)` atomically
-/// removing this token's entry from the bridge's pending map — whichever
-/// caller performs that removal is the only one that proceeds — not by a
-/// flag on this instance, since `resolve` (normally main-actor, via
-/// `terminalRunOnMain`) and `forceDeny` (called from
-/// `TerminalSurfaceCoordinator.deinit`, which only *assumes* main-actor
-/// isolation) can genuinely run concurrently on different threads.
-///
-/// `@unchecked Sendable` so a token created on the (nonisolated) clipboard
-/// callback thread can be captured by the main-actor-isolated closure that
-/// answers it later.
-final class PendingClipboardRequest: @unchecked Sendable {
+struct PendingClipboardRequest: @unchecked Sendable {
     private let statePtr: UnsafeMutableRawPointer
     private weak var bridge: TerminalCallbackBridge?
 
@@ -458,19 +319,13 @@ final class PendingClipboardRequest: @unchecked Sendable {
         self.bridge = bridge
     }
 
-    /// Answers the request with the host's decision. Intended to be used as
-    /// the completion passed to a ``TerminalClipboardConfirmationRequest``.
     func resolve(_ allowed: Bool, contents: [TerminalClipboardContent], available: [String]) {
-        guard let bridge, bridge.takePendingClipboardRequest(statePtr) != nil else { return }
+        guard let bridge, bridge.takePendingClipboardRequest(statePtr) else { return }
         bridge.finishClipboardRequest(statePtr, allowed: allowed, contents: contents, available: available)
     }
+}
 
-    /// Called by `TerminalCallbackBridge.denyAllPendingClipboardRequests()`
-    /// at teardown, once per token *after* that method has already atomically
-    /// drained the whole pending map under its lock — so, unlike `resolve`,
-    /// this never needs to re-take the entry; a concurrent `resolve` for this
-    /// same token already lost the race the moment the map was cleared.
-    fileprivate func forceDeny() {
-        bridge?.finishClipboardRequest(statePtr, allowed: false, contents: [], available: [])
-    }
+private func decodeUTF8(_ pointer: UnsafePointer<CChar>, length: Int) -> String {
+    guard length > 0 else { return "" }
+    return String(decoding: UnsafeRawBufferPointer(start: pointer, count: length), as: UTF8.self)
 }

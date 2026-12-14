@@ -5,7 +5,6 @@
 //  Created by Lakr233 on 2026/3/16.
 //
 
-import CoreGraphics
 import Foundation
 import GhosttyKit
 
@@ -37,10 +36,19 @@ public protocol TerminalSurfaceBellDelegate: TerminalSurfaceViewDelegate {
     func terminalDidRingBell()
 }
 
-/// Scrollback search, driven by the `start_search`, `search:<needle>`, `navigate_search:next` /
-/// `:previous` and `end_search` binding actions. The core reports back here: a search to show
-/// (with the needle it starts from, such as the selection), its end, the number of matches and
-/// which one is selected. A count or index the core doesn't know yet arrives as nil.
+/// One report from Ghostty's scrollback search, forwarded by ``TerminalViewState/onSearch``.
+public enum TerminalSearchEvent: Equatable, Sendable {
+    /// A binding requested search UI (`start_search`, `search_selection`) with an optional initial needle.
+    case started(needle: String?)
+    /// The `end_search` binding ran.
+    case ended
+    /// Total matches found so far, or nil while unknown.
+    case total(Int?)
+    /// Index of the selected match, or nil when none is selected.
+    case selected(Int?)
+}
+
+/// Scrollback search callbacks for `start_search`, `search:<needle>`, `navigate_search`, and `end_search`.
 @MainActor
 public protocol TerminalSurfaceSearchDelegate: TerminalSurfaceViewDelegate {
     func terminalDidStartSearch(needle: String?)
@@ -56,27 +64,20 @@ public protocol TerminalSurfaceCloseDelegate: TerminalSurfaceViewDelegate {
 
 /// The operation that caused Ghostty to request a clipboard decision.
 public enum TerminalClipboardRequestKind: Sendable {
-    case paste
-    case osc52Read
-    case osc52Write
+    case paste, osc52Read, osc52Write
 
     init?(_ rawValue: ghostty_clipboard_request_e) {
         switch rawValue {
-        case GHOSTTY_CLIPBOARD_REQUEST_PASTE:
-            self = .paste
-        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ:
-            self = .osc52Read
-        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE:
-            self = .osc52Write
-        default:
-            return nil
+        case GHOSTTY_CLIPBOARD_REQUEST_PASTE: self = .paste
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ: self = .osc52Read
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE: self = .osc52Write
+        default: return nil
         }
     }
 }
 
-/// A one-shot host decision for an unsafe or otherwise protected clipboard
-/// request. Hosts must call ``respond(allow:)`` exactly once. Dropping an
-/// unanswered request cancels it.
+/// One-shot host decision for a protected clipboard request. Call ``respond(allow:)`` once;
+/// dropping an unanswered request denies it.
 @MainActor
 public final class TerminalClipboardConfirmationRequest {
     public let contents: String
@@ -84,11 +85,7 @@ public final class TerminalClipboardConfirmationRequest {
 
     private var completion: ((Bool) -> Void)?
 
-    init(
-        contents: String,
-        kind: TerminalClipboardRequestKind,
-        completion: @escaping (Bool) -> Void,
-    ) {
+    init(contents: String, kind: TerminalClipboardRequestKind, completion: @escaping (Bool) -> Void) {
         self.contents = contents
         self.kind = kind
         self.completion = completion
@@ -107,25 +104,17 @@ public final class TerminalClipboardConfirmationRequest {
     }
 }
 
-/// Lets an embedding host own confirmation UI for unsafe paste and protected
-/// OSC 52 operations. If the delegate does not implement this protocol, the
-/// request is denied.
+/// Host confirmation UI for unsafe paste and protected OSC 52 operations; denied if unimplemented.
 @MainActor
 public protocol TerminalSurfaceClipboardConfirmationDelegate: TerminalSurfaceViewDelegate {
-    func terminalDidRequestClipboardConfirmation(
-        _ request: TerminalClipboardConfirmationRequest,
-    )
+    func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest)
 }
 
 // MARK: - Extended action delegates
 
 /// State of an OSC 9;4 / DECSET progress report.
 public enum TerminalProgressState: Sendable {
-    case remove
-    case set
-    case error
-    case indeterminate
-    case pause
+    case remove, set, error, indeterminate, pause
 
     init?(_ raw: ghostty_action_progress_report_state_e) {
         switch raw {
@@ -139,17 +128,14 @@ public enum TerminalProgressState: Sendable {
     }
 }
 
-/// OSC 9;4 progress report (state + 0-100 percent, nil percent when the
-/// emitter didn't provide one — e.g. INDETERMINATE / REMOVE).
+/// OSC 9;4 progress report (`percent` is 0–100, or nil when omitted).
 @MainActor
 public protocol TerminalSurfaceProgressReportDelegate: TerminalSurfaceViewDelegate {
     func terminalDidReportProgress(state: TerminalProgressState, percent: Int?)
 }
 
 public enum TerminalColorChangeKind: Hashable, Sendable {
-    case foreground
-    case background
-    case cursor
+    case foreground, background, cursor
     case palette(Int)
 
     init(_ raw: ghostty_action_color_kind_e) {
@@ -172,32 +158,26 @@ public struct TerminalColorChange: Hashable, Sendable {
     }
 }
 
-/// OSC 10/11/12 and OSC 4; a reset (OSC 110/111/112, OSC 104) arrives as a
-/// change back to the config's color.
+/// OSC 10/11/12 and OSC 4 color updates (resets arrive as the config's color).
 @MainActor
 public protocol TerminalSurfaceColorChangeDelegate: TerminalSurfaceViewDelegate {
     func terminalDidChangeColor(_ change: TerminalColorChange)
 }
 
-/// Fires when a shell-integration-aware command exits. `exitCode` is nil
-/// when not reported; `duration` is the wall clock in nanoseconds.
+/// Shell-integration command exit (`exitCode` is nil if unreported; `durationNanos` is wall-clock ns).
 @MainActor
 public protocol TerminalSurfaceCommandFinishedDelegate: TerminalSurfaceViewDelegate {
     func terminalDidFinishCommand(exitCode: Int?, durationNanos: UInt64)
 }
 
-/// OSC 9 (iTerm2) / OSC 777 (rxvt-unicode) desktop notification.
-/// Empty title/body surface as empty strings rather than nil.
+/// OSC 9 / OSC 777 desktop notification.
 @MainActor
 public protocol TerminalSurfaceDesktopNotificationDelegate: TerminalSurfaceViewDelegate {
     func terminalDidRequestDesktopNotification(title: String, body: String)
 }
 
 public enum TerminalOpenURLKind: Sendable {
-    case unknown
-    case text
-    case html
-    case osc8
+    case unknown, text, html, osc8
 
     init(_ raw: ghostty_action_open_url_kind_e) {
         switch raw {
@@ -209,33 +189,22 @@ public enum TerminalOpenURLKind: Sendable {
     }
 }
 
-/// User activated (cmd-clicked) a hyperlink inside the terminal grid.
-///
-/// Adopting this protocol takes every link: Ghostty is told the host opened
-/// it, whatever the delegate does with it. A delegate that decides per link
-/// adopts ``TerminalSurfaceOpenURLHandlingDelegate`` instead.
+/// User activated a hyperlink; adopting this takes every link.
+/// Use ``TerminalSurfaceOpenURLHandlingDelegate`` to decide per link.
 @MainActor
 public protocol TerminalSurfaceOpenURLDelegate: TerminalSurfaceViewDelegate {
     func terminalDidRequestOpenURL(_ url: String, kind: TerminalOpenURLKind)
 }
 
-/// User activated (cmd-clicked) a hyperlink, and the delegate decides
-/// whether it opens it.
-///
-/// Return `true` when the host opened the link (or chose to drop it).
-/// Return `false` to leave it to Ghostty's own opener, which on macOS
-/// refuses a URL detected in the text (`.unknown`) and an OSC 8 hyperlink
-/// (`.osc8`) alike and opens only the files Ghostty writes itself (`.text`,
-/// `.html`), and on iOS opens nothing: links open only when a host takes
-/// them. When a
-/// delegate adopts both protocols, this one is asked and
-/// ``TerminalSurfaceOpenURLDelegate`` is not called.
+/// User activated a hyperlink and the delegate decides whether to handle it.
+/// Return `true` if handled, or `false` to defer to Ghostty (which only opens `.text`/`.html` on macOS and nothing on iOS).
+/// Takes precedence over ``TerminalSurfaceOpenURLDelegate`` when both are adopted.
 @MainActor
 public protocol TerminalSurfaceOpenURLHandlingDelegate: TerminalSurfaceViewDelegate {
     func terminalShouldHandleOpenURL(_ url: String, kind: TerminalOpenURLKind) -> Bool
 }
 
-/// Mouse hovered over a recognized hyperlink. nil = hover ended / link lost.
+/// Mouse hovered over a recognized hyperlink (`nil` when hover ends).
 @MainActor
 public protocol TerminalSurfaceHoverLinkDelegate: TerminalSurfaceViewDelegate {
     func terminalDidUpdateHoverLink(_ url: String?)
@@ -243,24 +212,15 @@ public protocol TerminalSurfaceHoverLinkDelegate: TerminalSurfaceViewDelegate {
 
 /// Ghostty mouse cursor shape (OSC 22 / application request).
 public enum TerminalMouseShape: Sendable, Equatable {
-    case `default`
-    case pointer
-    case text
-    case notAllowed
-    case other
+    case `default`, pointer, text, notAllowed, other
 
     init(_ raw: ghostty_action_mouse_shape_e) {
         switch raw {
-        case GHOSTTY_MOUSE_SHAPE_DEFAULT:
-            self = .default
-        case GHOSTTY_MOUSE_SHAPE_POINTER:
-            self = .pointer
-        case GHOSTTY_MOUSE_SHAPE_TEXT, GHOSTTY_MOUSE_SHAPE_VERTICAL_TEXT, GHOSTTY_MOUSE_SHAPE_CELL:
-            self = .text
-        case GHOSTTY_MOUSE_SHAPE_NOT_ALLOWED, GHOSTTY_MOUSE_SHAPE_NO_DROP:
-            self = .notAllowed
-        default:
-            self = .other
+        case GHOSTTY_MOUSE_SHAPE_DEFAULT: self = .default
+        case GHOSTTY_MOUSE_SHAPE_POINTER: self = .pointer
+        case GHOSTTY_MOUSE_SHAPE_TEXT, GHOSTTY_MOUSE_SHAPE_VERTICAL_TEXT, GHOSTTY_MOUSE_SHAPE_CELL: self = .text
+        case GHOSTTY_MOUSE_SHAPE_NOT_ALLOWED, GHOSTTY_MOUSE_SHAPE_NO_DROP: self = .notAllowed
+        default: self = .other
         }
     }
 }
@@ -276,9 +236,7 @@ public protocol TerminalSurfacePwdDelegate: TerminalSurfaceViewDelegate {
     func terminalDidChangeWorkingDirectory(_ path: String)
 }
 
-/// Scrollbar geometry reported by the terminal, in rows: `offset` rows are
-/// scrolled off above the viewport, `len` rows are visible, out of `total`
-/// rows of content (scrollback + screen).
+/// Scrollbar geometry in rows (`offset` rows scrolled above, `len` visible, `total` rows overall).
 public struct TerminalScrollbar: Equatable, Sendable {
     public let total: UInt64
     public let offset: UInt64
@@ -291,32 +249,19 @@ public struct TerminalScrollbar: Equatable, Sendable {
     }
 }
 
-/// The scrollbar geometry changed (the viewport scrolled or the content grew).
 @MainActor
 public protocol TerminalSurfaceScrollbarDelegate: TerminalSurfaceViewDelegate {
     func terminalDidUpdateScrollbar(_ scrollbar: TerminalScrollbar)
 }
 
-/// The surface's font size changed, in points: a pinch (iOS), Cmd+=, Cmd+-
-/// or Cmd+0 on a hardware keyboard, a font-size binding action from the host,
-/// a config reload that moved an unzoomed surface, or a new surface starting
-/// at a different size than the last one. Fires only when the size actually
-/// moved. A host that remembers zoom feeds this into the *next* surface's
-/// ``TerminalSurfaceOptions/fontSize``; writing it into this surface's own
-/// options rebuilds the surface.
-///
-/// The C API has no font-size getter, so the wrapper tracks the size itself,
-/// rule for rule with Ghostty. Font-size actions sent through the raw
-/// ``TerminalSurface`` count too; a keybind that a custom config moves off
-/// Cmd+=/-/0 does not.
+/// Surface font size changed in points (pinch, Cmd+=/-/0, binding action, config reload, or new surface).
+/// Feed persisted zoom into the *next* surface's ``TerminalSurfaceOptions/fontSize`` rather than mutating the live one.
 @MainActor
 public protocol TerminalSurfaceFontSizeDelegate: TerminalSurfaceViewDelegate {
     func terminalDidChangeFontSize(_ fontSize: Float)
 }
 
-/// Notifies a delegate when the underlying ``TerminalSurface`` is created or
-/// torn down. Useful when a consumer needs surface-level APIs (e.g.
-/// ``TerminalSurface/paste(text:)``) reachable from outside the platform view.
+/// Notifies when the underlying ``TerminalSurface`` is attached or detached.
 @MainActor
 public protocol TerminalSurfaceLifecycleDelegate: TerminalSurfaceViewDelegate {
     func terminalDidAttachSurface(_ surface: TerminalSurface)
@@ -325,9 +270,7 @@ public protocol TerminalSurfaceLifecycleDelegate: TerminalSurfaceViewDelegate {
 
 // MARK: - Clipboard content
 
-/// One MIME-typed clipboard representation. Binary-safe: `data` may contain
-/// non-UTF8 bytes and is never implicitly text, even for a `mime` that looks
-/// text-like.
+/// Binary-safe MIME-typed clipboard representation.
 public struct TerminalClipboardContent: Sendable {
     public let mime: String
     public let data: Data

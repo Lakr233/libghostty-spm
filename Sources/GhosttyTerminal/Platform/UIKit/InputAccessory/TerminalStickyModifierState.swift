@@ -6,80 +6,88 @@
 #if canImport(UIKit)
     #if !targetEnvironment(macCatalyst)
         import Foundation
+        import UIKit
+
+        /// Sticky modifier supported by ``UITerminalView`` on iOS.
+        public enum TerminalPublicStickyModifier: String, Sendable {
+            case ctrl
+            case alt
+            case command
+        }
+
+        /// Activation state of a sticky modifier.
+        public enum TerminalPublicStickyActivation: String, Sendable {
+            case inactive
+            case armed
+            case locked
+        }
 
         @MainActor
         final class TerminalStickyModifierState {
-            enum Activation { case inactive, armed, locked }
-            enum Modifier { case ctrl, alt, command }
+            typealias Modifier = TerminalPublicStickyModifier
+            typealias Activation = TerminalPublicStickyActivation
 
-            private(set) var ctrl: Activation = .inactive
-            private(set) var alt: Activation = .inactive
-            private(set) var command: Activation = .inactive
+            private static let modifierFlags: [(Modifier, TerminalInputModifiers)] = [
+                (.ctrl, .ctrl),
+                (.alt, .alt),
+                (.command, .super_),
+            ]
 
-            /// The host's slot (`setStickyModifierChangeHandler`). The bundled
-            /// bar has its own so neither can overwrite the other — the lazy
-            /// bar is materialised by paths a custom-bar host cannot avoid.
+            private var activations: [Modifier: Activation] = [:]
+            private var lastTap: [Modifier: Date] = [:]
+            private let doubleTapInterval: TimeInterval = 0.3
+
+            /// Host callback (`setStickyModifierChangeHandler`), separate from `onBarChange` so the lazy bar never overwrites it.
             var onChange: (() -> Void)?
             var onBarChange: (() -> Void)?
 
-            private var lastCtrlTap: Date = .distantPast
-            private var lastAltTap: Date = .distantPast
-            private var lastCommandTap: Date = .distantPast
-            private let doubleTapInterval: TimeInterval = 0.3
+            var ctrl: Activation { self[.ctrl] }
+            var alt: Activation { self[.alt] }
+            var command: Activation { self[.command] }
+
+            subscript(_ modifier: Modifier) -> Activation {
+                activations[modifier] ?? .inactive
+            }
+
+            var hasActiveModifiers: Bool {
+                activations.values.contains { $0 != .inactive }
+            }
 
             func toggle(_ modifier: Modifier) {
-                switch modifier {
-                case .ctrl:
-                    ctrl = nextActivation(ctrl, lastTap: lastCtrlTap)
-                    lastCtrlTap = Date()
-                case .alt:
-                    alt = nextActivation(alt, lastTap: lastAltTap)
-                    lastAltTap = Date()
-                case .command:
-                    command = nextActivation(command, lastTap: lastCommandTap)
-                    lastCommandTap = Date()
+                let now = Date()
+                let next: Activation = switch self[modifier] {
+                case .inactive:
+                    .armed
+                case .armed:
+                    now.timeIntervalSince(lastTap[modifier] ?? .distantPast) < doubleTapInterval
+                        ? .locked
+                        : .inactive
+                case .locked:
+                    .inactive
                 }
+                activations[modifier] = next
+                lastTap[modifier] = now
                 notifyChange()
             }
 
             func consumeForNextKey() -> TerminalInputModifiers {
                 var mods = TerminalInputModifiers()
-                if ctrl != .inactive {
-                    mods.insert(.ctrl)
+                var hasArmed = false
+                for (modifier, flag) in Self.modifierFlags {
+                    let state = self[modifier]
+                    if state != .inactive { mods.insert(flag) }
+                    if state == .armed {
+                        activations[modifier] = .inactive
+                        hasArmed = true
+                    }
                 }
-                if alt != .inactive {
-                    mods.insert(.alt)
-                }
-                if command != .inactive {
-                    mods.insert(.super_)
-                }
-                // Only an armed modifier changes on consume; with none armed
-                // (nothing active, or locks only) there is no transition to
-                // report to the host or the bar.
-                let hasArmed = ctrl == .armed || alt == .armed || command == .armed
-                guard hasArmed else { return mods }
-                if ctrl == .armed {
-                    ctrl = .inactive
-                }
-                if alt == .armed {
-                    alt = .inactive
-                }
-                if command == .armed {
-                    command = .inactive
-                }
-                notifyChange()
+                if hasArmed { notifyChange() }
                 return mods
-            }
-
-            var hasActiveModifiers: Bool {
-                ctrl != .inactive || alt != .inactive || command != .inactive
             }
 
             func reset() {
                 guard hasActiveModifiers else { return }
-                ctrl = .inactive
-                alt = .inactive
-                command = .inactive
+                activations.removeAll()
                 notifyChange()
             }
 
@@ -87,22 +95,35 @@
                 onChange?()
                 onBarChange?()
             }
+        }
 
-            private func nextActivation(
-                _ current: Activation,
-                lastTap: Date,
-            ) -> Activation {
-                switch current {
-                case .inactive:
-                    return .armed
-                case .armed:
-                    if Date().timeIntervalSince(lastTap) < doubleTapInterval {
-                        return .locked
-                    }
-                    return .inactive
-                case .locked:
-                    return .inactive
-                }
+        @MainActor
+        public extension UITerminalView {
+            /// Toggle the sticky activation for `modifier` (tap to arm, double-tap to lock).
+            func toggleStickyModifier(_ modifier: TerminalPublicStickyModifier) {
+                stickyModifiers.toggle(modifier)
+            }
+
+            /// Read the current sticky activation for `modifier`.
+            func stickyActivation(
+                for modifier: TerminalPublicStickyModifier,
+            ) -> TerminalPublicStickyActivation {
+                stickyModifiers[modifier]
+            }
+
+            /// True iff any modifier is `.armed` or `.locked`.
+            var hasActiveStickyModifiers: Bool {
+                stickyModifiers.hasActiveModifiers
+            }
+
+            /// Clear all sticky activation. No-op when nothing is active.
+            func resetStickyModifiers() {
+                stickyModifiers.reset()
+            }
+
+            /// Subscribe to sticky-state changes. Replaces any prior closure; pass `nil` to detach.
+            func setStickyModifierChangeHandler(_ handler: (() -> Void)?) {
+                stickyModifiers.onChange = handler
             }
         }
     #endif

@@ -4,51 +4,87 @@
 //
 
 #if canImport(UIKit)
+    import CoreGraphics
+    import Foundation
     import UIKit
 
+    /// System text loupe over a dragged selection endpoint (iOS 17+, excluded on visionOS).
+    @MainActor
+    final class TerminalTouchSelectionLoupe {
+        private var session: AnyObject?
+
+        init(at point: CGPoint, from widget: UIView?, in view: UIView) {
+            #if !os(visionOS)
+                if #available(iOS 17.0, *) {
+                    session = UITextLoupeSession.begin(at: point, fromSelectionWidgetView: widget, in: view)
+                }
+            #endif
+        }
+
+        func move(to point: CGPoint, caret: CGRect) {
+            #if !os(visionOS)
+                if #available(iOS 17.0, *), let session = session as? UITextLoupeSession {
+                    session.move(to: point, withCaretRect: caret, trackingCaret: !caret.isNull)
+                }
+            #endif
+        }
+
+        func invalidate() {
+            #if !os(visionOS)
+                if #available(iOS 17.0, *) {
+                    (session as? UITextLoupeSession)?.invalidate()
+                }
+            #endif
+            session = nil
+        }
+
+        isolated deinit { invalidate() }
+    }
+
     struct TouchSelectionState {
+        struct DragState {
+            var endpoint: TerminalTouchSelectionOverlay.Endpoint
+            var origin: CGPoint?
+            var point: CGPoint?
+            var scrollTask: Task<Void, Never>?
+            var loupe: TerminalTouchSelectionLoupe?
+        }
+
+        struct ActiveSelection {
+            var range: ClosedRange<Int>
+            var grid: TerminalSelectionGrid
+            weak var surface: TerminalSurface?
+            var text: String
+            var pivot: ClosedRange<Int>?
+            var selectsRows: Bool
+            var overlay: TerminalTouchSelectionOverlay
+            var lastValidation: TimeInterval = 0
+            var rowTextCells: [Int: ClosedRange<Int>?] = [:]
+            var panUsesSelection = false
+            var drag: DragState?
+        }
+
         #if targetEnvironment(macCatalyst)
             var enabled = false
         #else
             var enabled = true
         #endif
         var lastInputWasDirect = true
-        var range: ClosedRange<Int>?
-        var grid: TerminalSelectionGrid?
-        weak var surface: TerminalSurface?
-        var text: String?
+        var active: ActiveSelection?
         var menuPoint: CGPoint?
         var menuVisible = false
         var menuResponder: UIView?
         var tapRecognizers: [UITapGestureRecognizer] = []
         var tapBeganWithMenu = false
         var tapStopsMomentum = false
-        var longPress: UILongPressGestureRecognizer?
         var scrollGesture: UIPanGestureRecognizer?
-        var panUsesSelection = false
-        var pivot: ClosedRange<Int>?
-        var selectsRows = false
         var pendingAction: (() -> Void)?
-        var overlay: TerminalTouchSelectionOverlay?
-        var dragPoint: CGPoint?
-        var dragOrigin: CGPoint?
-        var endpoint: TerminalTouchSelectionOverlay.Endpoint?
-        var scrollTask: Task<Void, Never>?
-        var loupe: TerminalTouchSelectionLoupe?
         var loupeEnabled = true
-        var lastValidation: TimeInterval = 0
-        /// Each row's occupied cells, read once for the highlight; dropped
-        /// whenever the selection is re-checked against the screen.
-        var rowTextCells: [Int: ClosedRange<Int>?] = [:]
-        /// Where the viewport was when the selection began, so a drag that
-        /// scrolled it into history can put it back when the selection
-        /// goes; `atBottom` follows output that arrived meanwhile.
         var viewportBeforeSelection: (offset: Int, atBottom: Bool)?
-        /// The row a drag past the top or bottom edge last scrolled the
-        /// viewport to. Nil until a drag scrolls; a viewport found anywhere
-        /// else when the selection goes was moved by the user since, and
-        /// stays where they left it.
         var autoscrolledOffset: Int?
+
+        var range: ClosedRange<Int>? { active?.range }
+        var overlay: TerminalTouchSelectionOverlay? { active?.overlay }
     }
 
     extension UITerminalView {
@@ -75,8 +111,6 @@
             guard usesInlineTextSelection, window != nil, let surface, let grid = touchSelectionGrid() else { return }
             stopMomentumScrolling(settle: .none)
             let point = settleScrollNow(keeping: point)
-            // A settle that went on to the next row has moved the engine;
-            // the scrollbar report that says so arrives a frame later.
             let viewportOffset = surface.smoothScrollPosition().flatMap { $0.isAvailable ? $0.row : nil }
                 ?? touchViewportOffset
             let cell = grid.cell(at: point, viewportOffset: viewportOffset)
@@ -103,14 +137,10 @@
                     guard let row = surface.nearestTextRow(
                         to: cell / grid.columns, in: visibleRows, columns: grid.columns,
                     ), let textCells = surface.textCells(inRow: row, columns: grid.columns) else { return }
-                    // Seed a character selection from the nearest row's text;
-                    // both handles must remain free to move within that row.
                     range = textCells
                 }
             }
             guard let text = surface.readCells(range, columns: grid.columns)?.text, !text.isEmpty else { return }
-            // A new selection over the old one's scrolled viewport still
-            // belongs to the place the first one started from.
             let viewportBefore = touchSelection.autoscrolledOffset == nil
                 ? currentTouchViewport(rows: grid.rows, offset: viewportOffset)
                 : touchSelection.viewportBeforeSelection ?? currentTouchViewport(rows: grid.rows, offset: viewportOffset)
@@ -118,34 +148,30 @@
             dismissTouchSelection(restoringViewport: false)
             touchSelection.viewportBeforeSelection = viewportBefore
             touchSelection.autoscrolledOffset = autoscrolled
-            // Touch selection owns its highlight; never synthesize mouse events
-            // (even Shift can be captured by a TUI).
             _ = surface.performBindingAction("clear_selection")
-            touchSelection.range = range
-            touchSelection.grid = grid
-            touchSelection.surface = surface
-            touchSelection.text = text
-            touchSelection.pivot = fromLongPress ? range : surface.glyphCells(at: range.lowerBound, columns: grid.columns)
-            touchSelection.selectsRows = selectLine
-            touchSelection.menuPoint = point
+
             let overlay = TerminalTouchSelectionOverlay(frame: bounds)
             overlay.onDrag = { [weak self] endpoint, gesture in self?.dragTouchSelection(endpoint, gesture: gesture) }
-            touchSelection.overlay = overlay
+            touchSelection.menuPoint = point
+            touchSelection.active = TouchSelectionState.ActiveSelection(
+                range: range,
+                grid: grid,
+                surface: surface,
+                text: text,
+                pivot: fromLongPress ? range : surface.glyphCells(at: range.lowerBound, columns: grid.columns),
+                selectsRows: selectLine,
+                overlay: overlay,
+                drag: fromLongPress ? .init(endpoint: .end) : nil,
+            )
             addSubview(overlay)
             overlay.update(grid: grid, range: range, offset: viewportOffset, textCells: touchSelectionTextCells)
             if fromLongPress {
-                touchSelection.endpoint = .end
                 beginTouchSelectionLoupe(at: point, from: nil)
             } else {
                 presentTouchSelectionMenu(at: point)
             }
         }
 
-        /// Takes the selection down. With `restoringViewport`, a viewport a
-        /// drag scrolled into history goes back to where the selection
-        /// began — the bottom, when it began there — unless the user has
-        /// scrolled it since; a scroll gesture passes false, being the user
-        /// moving it.
         func dismissTouchSelection(restoringViewport: Bool = true) {
             let viewportBefore = touchSelection.viewportBeforeSelection
             let autoscrolled = touchSelection.autoscrolledOffset
@@ -154,29 +180,16 @@
             if restoringViewport, let viewportBefore, let autoscrolled, autoscrolled == touchViewportOffset {
                 restoreTouchViewport(viewportBefore)
             }
-            guard touchSelection.range != nil || touchSelection.overlay != nil || isTouchMenuVisible else {
-                return
-            }
+            guard touchSelection.active != nil || isTouchMenuVisible else { return }
             stopMomentumScrolling()
-            endTouchSelectionLoupe()
-            touchSelection.scrollTask?.cancel()
-            touchSelection.scrollTask = nil
-            touchSelection.overlay?.removeFromSuperview()
-            touchSelection.overlay = nil
-            touchSelection.range = nil
-            touchSelection.grid = nil
-            touchSelection.text = nil
-            touchSelection.rowTextCells = [:]
-            touchSelection.surface = nil
-            touchSelection.dragPoint = nil
-            touchSelection.dragOrigin = nil
-            touchSelection.endpoint = nil
-            touchSelection.pivot = nil
-            touchSelection.panUsesSelection = false
-            if #available(iOS 16.0, *), touchSelection.enabled {
-                selectionEditMenuInteraction.dismissMenu()
-            } else if touchSelection.enabled {
-                UIMenuController.shared.hideMenu()
+            if let active = touchSelection.active {
+                active.drag?.loupe?.invalidate()
+                active.drag?.scrollTask?.cancel()
+                active.overlay.removeFromSuperview()
+                touchSelection.active = nil
+            }
+            if touchSelection.enabled {
+                dismissEditMenu()
             }
         }
 
@@ -196,8 +209,9 @@
         }
 
         func refreshTouchSelection() {
-            guard let range = touchSelection.range, var grid = touchSelection.grid else { return }
-            guard surface === touchSelection.surface, let metrics = surface?.size(),
+            guard let active = touchSelection.active else { return }
+            var grid = active.grid
+            guard surface === active.surface, let metrics = surface?.size(),
                   Int(metrics.columns) == grid.columns,
                   CGFloat(metrics.cellWidthPixels) / resolvedDisplayScale() == grid.cellSize.width,
                   CGFloat(metrics.cellHeightPixels) / resolvedDisplayScale() == grid.cellSize.height
@@ -205,46 +219,39 @@
                 dismissTouchSelection()
                 return
             }
-            // Connecting a hardware keyboard changes the visible row count.
-            // Absolute cells remain valid without a column reflow; keep the
-            // selection so the first Cmd+C can still copy it.
             if Int(metrics.rows) != grid.rows {
                 guard let resized = touchSelectionGrid(),
-                      surface?.readCells(range, columns: grid.columns)?.text == touchSelection.text
+                      surface?.readCells(active.range, columns: grid.columns)?.text == active.text
                 else {
                     dismissTouchSelection()
                     return
                 }
                 grid = resized
-                touchSelection.grid = resized
+                touchSelection.active?.grid = resized
             }
             let now = Date.timeIntervalSinceReferenceDate
-            if now - touchSelection.lastValidation > 0.25, touchSelection.dragPoint == nil {
-                touchSelection.lastValidation = now
-                touchSelection.rowTextCells = [:]
-                guard surface?.readCells(range, columns: grid.columns)?.text == touchSelection.text else {
+            if now - active.lastValidation > 0.25, active.drag?.point == nil {
+                touchSelection.active?.lastValidation = now
+                touchSelection.active?.rowTextCells = [:]
+                guard surface?.readCells(active.range, columns: grid.columns)?.text == active.text else {
                     dismissTouchSelection()
                     return
                 }
             }
-            touchSelection.overlay?.frame = bounds
-            touchSelection.overlay?.update(
-                grid: grid, range: range, offset: touchViewportOffset, textCells: touchSelectionTextCells,
+            active.overlay.frame = bounds
+            active.overlay.update(
+                grid: grid, range: active.range, offset: touchViewportOffset, textCells: touchSelectionTextCells,
             )
         }
 
         func touchSelectionTextCells(inRow row: Int) -> ClosedRange<Int>? {
-            if let cached = touchSelection.rowTextCells[row] {
-                return cached
-            }
-            guard let grid = touchSelection.grid else { return nil }
+            if let cached = touchSelection.active?.rowTextCells[row] { return cached }
+            guard let grid = touchSelection.active?.grid else { return nil }
             let cells = surface?.textCells(inRow: row, columns: grid.columns)
-            touchSelection.rowTextCells[row] = .some(cells)
+            touchSelection.active?.rowTextCells[row] = .some(cells)
             return cells
         }
 
-        /// The column Ghostty's own selection starts at, for
-        /// `TerminalCopyText`; 0 when that is not on screen.
         func selectionStartColumn(_ selection: TerminalSurface.SelectionResult) -> Int {
             guard selection.topLeftX >= 0, let grid = touchSelectionGrid() else { return 0 }
             let column = ((CGFloat(selection.topLeftX) - grid.origin.x) / grid.cellSize.width).rounded()
@@ -252,19 +259,145 @@
         }
 
         func copyTouchSelection() -> Bool {
-            guard let range = touchSelection.range, let grid = touchSelection.grid,
-                  let text = surface?.readCells(range, columns: grid.columns)?.text,
-                  text == touchSelection.text, !text.isEmpty
+            guard let active = touchSelection.active,
+                  let text = surface?.readCells(active.range, columns: active.grid.columns)?.text,
+                  text == active.text, !text.isEmpty
             else { return false }
-            let copied = TerminalCopyText.clean(text, startColumn: range.lowerBound % grid.columns)
-            UIPasteboard.general.string = copied
-            #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-                    accessibilityValue = copied
-                }
-            #endif
+            let copied = TerminalCopyText.clean(text, startColumn: active.range.lowerBound % active.grid.columns)
+            writeToPasteboard(copied)
             dismissTouchSelection()
             return true
+        }
+
+        // MARK: - Selection Drag & Autoscroll
+
+        func dragTouchSelection(_ endpoint: TerminalTouchSelectionOverlay.Endpoint, gesture: UIPanGestureRecognizer) {
+            guard let active = touchSelection.active else { return }
+            switch gesture.state {
+            case .began:
+                dismissEditMenu()
+                let cell = endpoint == .start ? active.range.lowerBound : active.range.upperBound
+                let fixed = endpoint == .start ? active.range.upperBound : active.range.lowerBound
+                touchSelection.active?.pivot = surface?.glyphCells(at: fixed, columns: active.grid.columns)
+                let rect = active.grid.rect(for: cell, viewportOffset: touchViewportOffset)
+                touchSelection.active?.drag = .init(endpoint: endpoint, origin: CGPoint(x: rect.midX, y: rect.midY))
+                beginTouchSelectionLoupe(at: gesture.location(in: self), from: gesture.view)
+                #if !targetEnvironment(macCatalyst)
+                    softwareKeyboard.tapCandidateArmed = false
+                #endif
+            case .changed, .ended:
+                guard let origin = touchSelection.active?.drag?.origin else { return }
+                let delta = gesture.translation(in: self)
+                let point = CGPoint(x: origin.x + delta.x, y: origin.y + delta.y)
+                stepTouchSelectionDrag(to: point, endpoint: endpoint, ended: gesture.state == .ended)
+            case .cancelled, .failed:
+                finishTouchSelectionDrag(at: gesture.location(in: self))
+            default:
+                break
+            }
+        }
+
+        func stepTouchSelectionDrag(
+            to point: CGPoint,
+            endpoint: TerminalTouchSelectionOverlay.Endpoint,
+            ended: Bool,
+        ) {
+            touchSelection.active?.drag?.point = point
+            extendTouchSelection(to: point, endpoint: endpoint)
+            if ended {
+                finishTouchSelectionDrag(at: point)
+            } else {
+                moveTouchSelectionLoupe(to: point)
+                startTouchSelectionScrolling()
+            }
+        }
+
+        func extendTouchSelection(to point: CGPoint, endpoint: TerminalTouchSelectionOverlay.Endpoint) {
+            guard let surface, let active = touchSelection.active else { return }
+            let grid = active.grid
+            let cell = grid.cell(at: point, viewportOffset: touchViewportOffset)
+            let glyph = surface.glyphCells(at: cell, columns: grid.columns)
+            let fixed = active.pivot
+                ?? (endpoint == .start ? active.range.upperBound ... active.range.upperBound : active.range.lowerBound ... active.range.lowerBound)
+            var updated = min(glyph.lowerBound, fixed.lowerBound) ... max(glyph.upperBound, fixed.upperBound)
+            if active.selectsRows {
+                let firstCell = updated.lowerBound / grid.columns * grid.columns
+                let lastCell = updated.upperBound / grid.columns * grid.columns + grid.columns - 1
+                updated = firstCell ... lastCell
+            }
+            guard updated != active.range,
+                  let text = surface.readCells(updated, columns: grid.columns)?.text
+            else { return }
+            touchSelection.active?.range = updated
+            touchSelection.active?.text = text
+            active.overlay.update(
+                grid: grid, range: updated, offset: touchViewportOffset, textCells: touchSelectionTextCells,
+            )
+        }
+
+        func startTouchSelectionScrolling() {
+            guard touchSelection.active?.drag?.scrollTask == nil else { return }
+            touchSelection.active?.drag?.scrollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(nanoseconds: 80_000_000)
+                    } catch {
+                        return
+                    }
+                    guard let self, let active = touchSelection.active,
+                          let drag = active.drag, let point = drag.point,
+                          let bar = core.bridge.scrollbar
+                    else { return }
+                    let grid = active.grid
+                    let top = grid.origin.y + grid.cellSize.height
+                    let bottom = grid.origin.y + CGFloat(grid.rows - 1) * grid.cellSize.height
+                    let direction = point.y < top ? -1 : (point.y > bottom ? 1 : 0)
+                    let row = min(max(0, Int(bar.total) - grid.rows), max(0, touchViewportOffset + direction))
+                    if direction != 0, row != touchViewportOffset {
+                        _ = surface?.scrollToRow(UInt(row))
+                        touchSelection.autoscrolledOffset = row
+                        core.requestImmediateTick()
+                    }
+                    extendTouchSelection(to: point, endpoint: drag.endpoint)
+                    moveTouchSelectionLoupe(to: point)
+                }
+            }
+        }
+
+        func finishTouchSelectionDrag(at point: CGPoint) {
+            touchSelection.active?.drag?.loupe?.invalidate()
+            touchSelection.active?.drag?.scrollTask?.cancel()
+            touchSelection.active?.drag = nil
+            presentTouchSelectionMenu(at: point)
+        }
+
+        // MARK: - Loupe
+
+        func beginTouchSelectionLoupe(at point: CGPoint, from widget: UIView?) {
+            endTouchSelectionLoupe()
+            guard usesTouchSelectionLoupe, window != nil else { return }
+            touchSelection.active?.drag?.loupe = TerminalTouchSelectionLoupe(at: point, from: widget, in: self)
+            moveTouchSelectionLoupe(to: point)
+        }
+
+        func moveTouchSelectionLoupe(to point: CGPoint) {
+            guard let active = touchSelection.active, let loupe = active.drag?.loupe else { return }
+            let range = active.range
+            let grid = active.grid
+            let movesStart = range.lowerBound < (active.pivot?.lowerBound ?? range.lowerBound)
+            let cell = movesStart ? range.lowerBound : range.upperBound
+            let row = cell / grid.columns - touchViewportOffset
+            var caret = CGRect.null
+            if row >= 0, row < grid.rows {
+                let rect = grid.rect(for: cell, viewportOffset: touchViewportOffset)
+                caret = touchSelectionLoupeCaretRect(forEndpointCell: rect, isStart: movesStart)
+            }
+            loupe.move(to: point, caret: caret)
+        }
+
+        func endTouchSelectionLoupe() {
+            touchSelection.active?.drag?.loupe?.invalidate()
+            touchSelection.active?.drag?.loupe = nil
         }
     }
 #endif

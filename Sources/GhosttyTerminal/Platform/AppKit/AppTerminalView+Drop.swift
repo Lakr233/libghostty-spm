@@ -5,32 +5,13 @@
 
 #if !canImport(UIKit) && canImport(AppKit)
     import AppKit
+    import Foundation
     import UniformTypeIdentifiers
 
-    /// Drop state; behavior lives in +Drop.
-    struct DropState {
-        var acceptsFiles = true
-    }
-
-    /// Drag and drop onto the terminal, the AppKit twin of
-    /// `UITerminalView+Drop`.
-    ///
-    /// Files from Finder paste as their shell-escaped paths, space-joined
-    /// (``TerminalPasteboardContent`` reads them the way a paste does). Image
-    /// data with no file of its own — an image dragged out of a browser — is
-    /// written through ``TerminalFileStaging`` first and pastes as that path.
-    /// A link or text pastes as text. Everything a drop delivers travels the
-    /// text path, like a paste: a program with bracketed paste on gets one
-    /// paste it can tell from typing, never keystrokes.
-    ///
-    /// A host whose shell runs on another machine turns file drops off with
-    /// ``acceptsFileDrops``: a path on this Mac means nothing there. Links and
-    /// text still drop.
     extension AppTerminalView {
         static let dropTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL, .string] + imageDropTypes
 
-        /// Encoded images taken as they are, in this order; TIFF (what AppKit
-        /// drags carry) is converted to PNG.
+        /// Image types accepted in priority order; TIFF is converted to PNG.
         static let imageDropTypes: [NSPasteboard.PasteboardType] = [
             .png,
             NSPasteboard.PasteboardType(UTType.jpeg.identifier),
@@ -39,21 +20,9 @@
             .tiff,
         ]
 
-        /// Whether files (paths, staged images) drop here; true by default.
-        public var acceptsFileDrops: Bool {
-            get { drop.acceptsFiles }
-            set { drop.acceptsFiles = newValue }
-        }
-
-        /// What a drop of `pasteboard` delivers, decided without reading
-        /// image data.
-        enum DropPayload: Equatable {
+        enum DropPayload {
             case text(String)
             case image(NSPasteboard.PasteboardType)
-        }
-
-        func setupDropInput() {
-            registerForDraggedTypes(Self.dropTypes)
         }
 
         func dropPayload(from pasteboard: NSPasteboard) -> DropPayload? {
@@ -62,12 +31,11 @@
                 options: [.urlReadingFileURLsOnly: true],
             ) as? [URL]) ?? []
             if !files.isEmpty {
-                guard drop.acceptsFiles else { return nil }
+                guard acceptsFileDrops else { return nil }
                 return TerminalPasteboardContent.text(string: nil, urls: files).map(DropPayload.text)
             }
-            // A browser's image also carries its web address; the picture
-            // wins, as on UIKit, unless files can't land here.
-            if drop.acceptsFiles, let type = pasteboard.availableType(from: Self.imageDropTypes) {
+            // Browser image drags also carry a URL; prefer the image when file drops are enabled.
+            if acceptsFileDrops, let type = pasteboard.availableType(from: Self.imageDropTypes) {
                 return .image(type)
             }
             let urls = (pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? []

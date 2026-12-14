@@ -1,38 +1,18 @@
-//
-//  TerminalFontSize.swift
-//  libghostty-spm
-//
-
+import CoreGraphics
 import Foundation
 
-/// A surface's font size, kept on the Swift side because the C API cannot
-/// report it: `font_size` exists only in the creation-time
-/// `ghostty_surface_config_s`, and `ghostty_surface_size_s` carries grid,
-/// pixel and cell sizes, never points. So this mirrors what Ghostty's
-/// `Surface.zig` does with its own `font_size` and `font_size_adjusted`,
-/// rule for rule, and is moved by every font-size action the wrapper hands
-/// the surface (`TerminalFontSizeAction`) and by every config reload.
+/// Mirrors Ghostty's `Surface.zig` font-size state because the C API has no point-size getter.
 struct TerminalFontSize: Equatable {
-    /// Ghostty's own bounds: increase and decrease clamp the result to
-    /// these, and `set_font_size` clamps its argument.
     static let bounds: ClosedRange<Float> = 1 ... 255
 
-    /// The size the surface renders at, in points.
     private(set) var points: Float
-    /// The config's `font-size`: where `reset_font_size` goes, and what a
-    /// config reload applies while `isAdjusted` is clear.
     private(set) var configured: Float
-    /// Ghostty's `font_size_adjusted`. Set by increase, decrease and set,
-    /// cleared by reset; while set, a config reload leaves the size alone.
     private(set) var isAdjusted: Bool
 
-    /// A new surface: at `option` when the host gave one (applied through
-    /// `set_font_size`, so it starts adjusted — see
-    /// `TerminalController.holdFontSize`), else at the config's size.
     init(configured: Float, option: Float?) {
         self.configured = configured
         if let option, option > 0 {
-            points = Self.clamp(option)
+            points = min(max(option, 1), 255)
             isAdjusted = true
         } else {
             points = configured
@@ -40,19 +20,16 @@ struct TerminalFontSize: Equatable {
         }
     }
 
-    /// Ghostty's handling of the action, in `Surface.performBindingAction`.
-    /// The step is clamped to 0…255 before it is applied, so a negative
-    /// step changes nothing.
     mutating func apply(_ action: TerminalFontSizeAction) {
         switch action {
         case let .increase(step):
-            points = min(points + Self.clampStep(step), Self.bounds.upperBound)
+            points = min(points + min(max(step, 0), 255), 255)
             isAdjusted = true
         case let .decrease(step):
-            points = max(points - Self.clampStep(step), Self.bounds.lowerBound)
+            points = max(points - min(max(step, 0), 255), 1)
             isAdjusted = true
         case let .set(value):
-            points = Self.clamp(value)
+            points = min(max(value, 1), 255)
             isAdjusted = true
         case .reset:
             points = configured
@@ -60,19 +37,70 @@ struct TerminalFontSize: Equatable {
         }
     }
 
-    /// Ghostty's `Surface.updateConfig`: the new `font-size` becomes the
-    /// reset target, and the size itself only while nothing adjusted it.
     mutating func reloadConfiguration(configured: Float) {
         self.configured = configured
         guard !isAdjusted else { return }
-        points = Self.clamp(configured)
+        points = min(max(configured, 1), 255)
+    }
+}
+
+enum TerminalFontSizeAction: Equatable {
+    case increase(Float)
+    case decrease(Float)
+    case set(Float)
+    case reset
+
+    /// Parses Ghostty font-size binding actions, rejecting NaN and malformed arguments.
+    init?(bindingAction: String) {
+        let parts = bindingAction.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let name = parts[0]
+        guard parts.count == 2 else {
+            guard name == "reset_font_size" else { return nil }
+            self = .reset
+            return
+        }
+        guard let value = Float(parts[1]), !value.isNaN else { return nil }
+        switch name {
+        case "increase_font_size": self = .increase(value)
+        case "decrease_font_size": self = .decrease(value)
+        case "set_font_size": self = .set(value)
+        default: return nil
+        }
     }
 
-    private static func clamp(_ value: Float) -> Float {
-        min(max(value, bounds.lowerBound), bounds.upperBound)
+    /// Maps Cmd+(=/+, -/_, 0) under Ghostty's default keybinds.
+    init?(commandKeyCharacters candidates: [String?]) {
+        if candidates.contains(where: { $0 == "+" || $0 == "=" }) {
+            self = .increase(1)
+        } else if candidates.contains(where: { $0 == "-" || $0 == "_" }) {
+            self = .decrease(1)
+        } else if candidates.contains("0") {
+            self = .reset
+        } else {
+            return nil
+        }
+    }
+}
+
+/// Converts pinch scale deltas into font-size steps clamped to 4...64 (narrower than Ghostty's 1...255).
+struct TerminalPinchFontZoom {
+    static let minFontSize: Float = 4
+    static let maxFontSize: Float = 64
+    static let scaleStep: CGFloat = 0.1
+
+    private(set) var lastScale: CGFloat = 1
+
+    mutating func begin(scale: CGFloat) { lastScale = scale }
+    mutating func end() { lastScale = 1 }
+
+    mutating func takeSteps(at scale: CGFloat) -> Int {
+        let steps = Int((scale - lastScale) / Self.scaleStep)
+        lastScale += CGFloat(steps) * Self.scaleStep
+        return steps
     }
 
-    private static func clampStep(_ step: Float) -> Float {
-        min(max(step, 0), bounds.upperBound)
+    static func bindingAction(growing: Bool, from fontSize: Float) -> String? {
+        if growing { return fontSize < maxFontSize ? "increase_font_size:1" : nil }
+        return fontSize > minFontSize ? "decrease_font_size:1" : nil
     }
 }
