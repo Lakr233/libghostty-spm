@@ -94,6 +94,8 @@ for path in swift_files:
                 top = stack[-1]
                 if not top["has_body"] and rel.startswith("Sources/"):
                     fail(f"{rel}:{top['line']}: empty conditional branch before #else on line {idx}")
+                if top["is_ci"] and rel != "Sources/GhosttyTerminal/Platform/PlatformSupport.swift":
+                    fail(f"{rel}:{idx}: #else on canImport chain forbidden outside PlatformSupport.swift (use #elseif canImport(...) or drop empty fallback)")
                 top["has_body"] = False
                 top["line"] = idx
                 top["in_else"] = True

@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 #
 # A published asset must name a public GitHub origin and a commit for every
 # component; GitHub Actions holds every run to that. A local build may use a
-# mirror, a local clone or an extracted tarball (Patches/ghostty/README.md)
+# mirror, a local clone or an extracted tarball
 # and records null for what it cannot know. SOURCE_NOTICES_STRICT=1 or 0
 # overrides the default either way.
 if [[ -z ${SOURCE_NOTICES_STRICT:-} ]]; then

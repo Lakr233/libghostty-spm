@@ -6,7 +6,8 @@
 # reached `getDevNullFd`, and `NullFile` had no `fd` on those tags), and its
 # patch set `process.can_replace` false there. Upstream stopped building
 # Ghostty.xcframework for iOS, so nothing there catches such a regression;
-# see Patches/zig/README.md.
+# disable process.can_replace instead of adding NullFile.fd (which pulls
+# posix_spawn into iOS archives).
 #
 # The toolchain itself is never edited: the lib directory is copied under
 # the build cache, the patch is applied there, and the copy's path is

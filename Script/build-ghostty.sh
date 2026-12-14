@@ -54,8 +54,8 @@ ZIG_GLOBAL_CACHE_DIR="$GLOBAL_CACHE_DIR" ./Script/apply-patches.sh "$SOURCE_DIR"
 # patch for the Zig on PATH, build those targets against a patched copy of
 # the std (staged by prepare-zig-lib.sh) — the toolchain itself is left
 # untouched, and every other target still uses it. With no patch for this
-# Zig the stock std is used; a compile error inside the std there means the
-# patch needs porting (see Patches/zig/README.md).
+# Zig the stock std is used; a compile error inside the std there means a new
+# std patch is needed under Patches/zig/.
 if [[ "$ZIG_TARGET" == *-ios* || "$ZIG_TARGET" == *-visionos* ]]; then
     if [ -f "$ROOT_DIR/Patches/zig/$(zig version)-ios-visionos-std.patch" ]; then
         ZIG_LIB_DIR=$(./Script/prepare-zig-lib.sh "$CACHE_ROOT")

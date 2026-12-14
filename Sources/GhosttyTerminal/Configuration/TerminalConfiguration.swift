@@ -172,5 +172,5 @@ public struct TerminalConfiguration: Sendable, Hashable {
     }
 
     public var rendered: String { commands.map(\.renderedLine).joined(separator: "\n") }
-    var isEmpty: Bool { commands.isEmpty }
+    var isEmpty: Bool { rendered.isEmpty }
 }

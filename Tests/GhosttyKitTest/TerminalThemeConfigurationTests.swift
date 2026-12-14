@@ -241,4 +241,15 @@ struct TerminalThemeConfigurationTests {
         #expect(state.renderedConfig == previousRenderedConfig)
         #expect(state.terminalConfiguration == TerminalConfiguration().fontSize(14))
     }
+
+    @Test
+    func `isEmpty matches rendered output`() {
+        let empty = TerminalConfiguration()
+        #expect(empty.isEmpty == empty.rendered.isEmpty)
+        #expect(empty.isEmpty)
+
+        let nonEmpty = TerminalConfiguration().fontSize(14)
+        #expect(nonEmpty.isEmpty == nonEmpty.rendered.isEmpty)
+        #expect(!nonEmpty.isEmpty)
+    }
 }
