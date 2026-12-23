@@ -11,6 +11,7 @@ on:
       - Script/apply-patches.sh
       - Script/build-ghostty.sh
       - Script/prepare-zig-lib.sh
+      - Script/test-environ.sh
       - Script/support/**
 
 permissions:
@@ -72,3 +73,7 @@ jobs:
             echo "[!] libghostty.a links GNU libintl (LGPL)"
             exit 1
           fi
+
+      - name: Test Environment Changes
+        if: matrix.target == 'aarch64-macos'
+        run: ./Script/test-environ.sh "$RUNNER_TEMP/libghostty/lib/libghostty.a" "$RUNNER_TEMP/libghostty/include/libghostty"
