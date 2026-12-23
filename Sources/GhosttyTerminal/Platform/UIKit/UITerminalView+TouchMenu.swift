@@ -212,7 +212,6 @@
             }
         }
 
-        /// Move pointer off-view then onto `point` so Ghostty's link detector sees a cell transition.
         private func hoveringLink<Result>(
             at point: CGPoint,
             mods: TerminalInputModifiers,
@@ -220,14 +219,7 @@
             _ body: (TerminalLinkProbe) -> Result,
         ) -> Result {
             let sent = surfacePoint(point)
-            surface.sendMousePos(x: -1, y: -1, mods: GHOSTTY_MODS_NONE)
-            core.bridge.linkProbe = TerminalLinkProbe()
-            defer {
-                surface.sendMousePos(x: -1, y: -1, mods: GHOSTTY_MODS_NONE)
-                core.bridge.linkProbe = nil
-            }
-            surface.sendMousePos(x: Double(sent.x), y: Double(sent.y), modifiers: mods)
-            return body(core.bridge.linkProbe!)
+            return core.bridge.probeLink(x: Double(sent.x), y: Double(sent.y), mods: mods, on: surface, body)
         }
     }
 
