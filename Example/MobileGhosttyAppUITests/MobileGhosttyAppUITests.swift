@@ -1496,6 +1496,10 @@ import XCTest
                     .split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
                 let grid = try XCTUnwrap(numbers.count == 3 ? numbers : nil, "no cell geometry")
                 let frame = terminal.frame
+                let rows = try scrollOffset() / grid[1]
+                XCTAssertEqual(
+                    rows - rows.rounded(.down), hidden, accuracy: 0.1, "the viewport is not where the fixture rested it",
+                )
                 let point = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
                     dx: frame.minX + grid[2] + (Double(column) + 0.5) * grid[0],
                     dy: frame.minY + grid[2] + (Double(index) + fraction - hidden) * grid[1],
