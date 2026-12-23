@@ -24,7 +24,12 @@ SOURCE_DIR="${1:?Usage: $0 <ghostty-source-dir>}"
 # it gets one that nobody else can change. As with getenv, the host must not
 # change the environment on one thread while Ghostty reads it on another.
 #
-# Script/test-environ.sh covers it.
+# The temporary directory path kept for Kitty images is, on POSIX, a slice of
+# the TMPDIR entry itself, so it becomes a copy too. deinit frees the copy;
+# freeTmpDir would not, since it does nothing on POSIX.
+#
+# Script/test-environ.sh covers the reads. It does not reach the temporary
+# directory path.
 # =============================================================================
 
 PYTHONPATH="$(cd "$(dirname "$0")/../../Script/support" && pwd)" python3 - "$SOURCE_DIR" <<'PY'
@@ -35,6 +40,20 @@ from anchored_edit import Source
 source_dir = sys.argv[1]
 
 src = Source(source_dir, "src/global.zig")
+src.replace(
+    "    self.tmp_dir_path = try allocTmpDir(self.alloc, self.environ);\n",
+    """    //
+    // libghostty-spm: on POSIX this is a slice of the environment, which a
+    // later setenv or unsetenv may overwrite or free, so keep a copy.
+    const tmp_dir = try allocTmpDir(self.alloc, self.environ);
+    defer freeTmpDir(self.alloc, tmp_dir);
+    self.tmp_dir_path = try self.alloc.dupe(u8, tmp_dir);
+""",
+)
+src.replace(
+    "    if (self.tmp_dir_path) |td| freeTmpDir(self.alloc, td);\n",
+    "    if (self.tmp_dir_path) |td| self.alloc.free(td);\n",
+)
 src.replace(
     """    if (builtin.is_test) return std.testing.environ;
 
