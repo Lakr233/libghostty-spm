@@ -224,7 +224,7 @@ import XCTest
                 }
                 capture("keyboard-toggled")
 
-                // The last tap can have brought up an iPad's accessory bar alone.
+                // The last tap can have brought up the accessory bar alone.
                 requireSoftwareKeyboard(in: terminal)
                 let finalGrid = try XCTUnwrap(terminalGridSize(in: terminal))
                 XCTAssertEqual(finalGrid, shownGrid)
@@ -252,7 +252,7 @@ import XCTest
                 } else {
                     low.press(forDuration: 0.01)
                 }
-                // On an iPad a tap can bring up the accessory bar alone, and
+                // On a simulator a tap can bring up the accessory bar alone, and
                 // `keyboard` exists even then, below the screen.
                 requireSoftwareKeyboard(in: terminal)
                 waitForViewport("the grid as high as before") { $0.components(separatedBy: "\n").count == rows }
