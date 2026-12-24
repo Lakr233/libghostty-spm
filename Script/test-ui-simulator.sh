@@ -21,8 +21,8 @@
 # name instead of holding the job until its timeout. Nothing is retried.
 #
 # A failure does not collect a sysdiagnose: `simctl diagnose` takes many
-# minutes and holds the result bundle open meanwhile. The last ten minutes of
-# the simulator's log, which the bundle lacks, are saved next to it instead.
+# minutes and holds the result bundle open meanwhile. The simulator's log
+# around each failed test, which the bundle lacks, is saved next to it instead.
 
 set -euo pipefail
 
@@ -99,36 +99,52 @@ allow_paste() {
 }
 
 # Runs a command, ending it once SECONDS reaches the deadline: macOS has no
-# `timeout`.
+# `timeout`. A process that outlives kill -9 is left behind, never waited for.
 run_until() {
-    local deadline=$1 pid
+    local deadline=$1 pid killed=
     shift
     "$@" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         if ((SECONDS >= deadline)); then
+            [ -z "$killed" ] || return 1
             kill -9 "$pid" 2>/dev/null || true
-            break
+            killed=1
+            deadline=$((SECONDS + 5))
         fi
         sleep 1
     done
     wait "$pid" 2>/dev/null
 }
 
-# What the app, the runner and the services that launch them logged, compressed
-# and cut to the last 20 MB. Best effort: it changes no result.
+# What the app, the runner and the services that launch them logged around the
+# failed tests of a result bundle, compressed; the last ten minutes when the
+# bundle does not say when they ran. At most 20 MB before compression, shared
+# by the stretches, each keeping its end. Best effort: it changes no result.
 save_simulator_log() {
-    local file="$1" raw process predicate=
+    local bundle="$1" file="$2" process predicate= raw part windows
+    local deadline=$((SECONDS + 120)) count start end names
     for process in MobileGhosttyApp MobileGhosttyAppUITests-Runner SpringBoard \
         runningboardd testmanagerd launchservicesd installd; do
         predicate="$predicate${predicate:+ OR }process == \"$process\""
     done
-    raw=$(mktemp) || return 0
-    run_until $((SECONDS + 60)) xcrun simctl spawn "$UDID" log show \
-        --last 10m --style compact --predicate "$predicate" >"$raw" 2>/dev/null ||
-        echo "[*] the simulator log is incomplete"
-    tail -c 20000000 "$raw" | gzip >"$file" || true
-    rm -f "$raw"
+    raw=$(mktemp) && part=$(mktemp) && windows=$(mktemp) || return 0
+    run_until $((SECONDS + 45)) python3 -I Script/failed-test-windows.py "$bundle" >"$windows" ||
+        echo "[*] cannot tell when the failed tests ran"
+    [ -s "$windows" ] || printf -- '-\t-\tthe last ten minutes\n' >"$windows"
+    count=$(($(wc -l <"$windows")))
+    while IFS=$'\t' read -r start end names; do
+        ((SECONDS < deadline)) || { echo "[*] the simulator log is incomplete"; break; }
+        local range=(--start "$start" --end "$end")
+        [ "$start" != - ] || range=(--last 10m)
+        echo "=== $start to $end: $names" >>"$raw"
+        run_until "$deadline" xcrun simctl spawn "$UDID" log show \
+            "${range[@]}" --style compact --predicate "$predicate" >"$part" 2>/dev/null ||
+            echo "[*] the simulator log is incomplete"
+        tail -c $((20000000 / count)) "$part" >>"$raw" || true
+    done <"$windows"
+    gzip <"$raw" >"$file" || true
+    rm -f "$raw" "$part" "$windows"
 }
 
 STATUS=0
@@ -157,7 +173,7 @@ run_tests() {
     ((result == 0)) || {
         echo "[!] $LABEL $name failed"
         STATUS=1
-        save_simulator_log "$RESULT_PREFIX-$name.log.gz"
+        save_simulator_log "$RESULT_PREFIX-$name.xcresult" "$RESULT_PREFIX-$name.log.gz" || true
     }
 }
 
