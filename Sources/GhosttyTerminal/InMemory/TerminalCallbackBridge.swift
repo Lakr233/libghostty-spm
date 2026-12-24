@@ -31,6 +31,31 @@ final class TerminalCallbackBridge {
         self.delegate = delegate
     }
 
+    /// Hovers `x`, `y` (view points) and hands `body` the link Ghostty reports there, keeping what the pointer
+    /// causes from the host. It starts off the view, so Ghostty sees a cell transition, and ends there.
+    ///
+    /// A mouse event that changes the modifiers makes Ghostty report the program's own shape (OSC 22), which can
+    /// be the pointer a link has. They change off the view, before the probe counts; -2 because Ghostty ignores
+    /// a move of less than a pixel.
+    func probeLink<Result>(
+        x: Double,
+        y: Double,
+        mods: TerminalInputModifiers,
+        on surface: TerminalSurface,
+        _ body: (TerminalLinkProbe) -> Result,
+    ) -> Result {
+        surface.sendMousePos(x: -1, y: -1, mods: GHOSTTY_MODS_NONE)
+        linkProbe = TerminalLinkProbe()
+        defer {
+            surface.sendMousePos(x: -1, y: -1, mods: GHOSTTY_MODS_NONE)
+            linkProbe = nil
+        }
+        surface.sendMousePos(x: -2, y: -2, modifiers: mods)
+        linkProbe = TerminalLinkProbe()
+        surface.sendMousePos(x: x, y: y, modifiers: mods)
+        return body(linkProbe!)
+    }
+
     @discardableResult
     func handleAction(_ action: ghostty_action_s) -> Bool {
         switch action.tag {
