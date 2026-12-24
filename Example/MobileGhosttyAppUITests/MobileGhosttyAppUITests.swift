@@ -13,9 +13,11 @@ import XCTest
 
     final class MobileGhosttyAppUITests: XCTestCase {
         private var app: XCUIApplication!
+        private var testStart = Date()
 
         override func setUpWithError() throws {
             continueAfterFailure = false
+            testStart = Date()
             if ProcessInfo.processInfo.environment["LIBGHOSTTY_INLINE_SELECTION"] == "0",
                name.contains("testInline")
             {
@@ -1547,56 +1549,76 @@ import XCTest
             /// An answer this quick says that SpringBoard is running. A slower one is asked for again.
             private static let springBoardPromptAnswer: TimeInterval = 5
 
-            /// How long a question may take before it is dropped and asked again.
-            private static let springBoardQuestionTimeout: TimeInterval = 20
+            /// No question goes out later than this into a test. XCTest tries one without an answer three times, 30 s each,
+            /// and takes a spindump: 105 s, which has to end within the 300 s of `Script/test-ui-simulator.sh`.
+            private static let springBoardLastQuestion: TimeInterval = 170
 
-            /// The last question goes out this long after a test began to wait, over all its drags: the waiting ends
-            /// 20 s later at the latest. See the 300 s a test may take in `Script/test-ui-simulator.sh`.
-            private static let springBoardPatience: TimeInterval = 130
+            /// How XCTest words a question it gave up.
+            private static let queryTimeout = "Timed out while evaluating UI query"
 
             private var dragTimes: [(start: Date, end: Date)] = []
-            private var springBoardWait: TimeInterval = 0
+            /// Whether the question out now has an answer; nil with none out.
+            private var springBoardAnswers: Bool?
+
+            private var mayAskSpringBoard: Bool {
+                Date().timeIntervalSince(testStart) < Self.springBoardLastQuestion
+            }
 
             private func requireSpringBoard() {
-                var answered = false
-                repeat {
-                    let start = Date()
+                let start = Date()
+                var answered = true
+                while mayAskSpringBoard {
+                    let asked = Date()
                     answered = askSpringBoard()
-                    let took = Date().timeIntervalSince(start)
-                    springBoardWait += took
-                    if answered, took < Self.springBoardPromptAnswer {
+                    if answered, Date().timeIntervalSince(asked) < Self.springBoardPromptAnswer {
                         return
                     }
-                } while springBoardWait < Self.springBoardPatience
+                }
                 // One that answers slowly to the end delays the drag and does not lose it.
                 if !answered {
                     let report = String(
-                        format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made", springBoardWait,
+                        format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made",
+                        Date().timeIntervalSince(start),
                     )
                     print("drag-failure: \(report)")
                     dragTimes = []
+                    // The final screenshot would wait for SpringBoard as well.
+                    app = nil
                     XCTFail(report)
                 }
             }
 
-            /// Reads SpringBoard's windows, which its main thread has to answer. Not `exists`: with no answer that asks
-            /// three times for 30 s each, takes a spindump and fails the test.
+            /// Reads SpringBoard's windows, which its main thread has to answer. XCTest records a question it gives up as
+            /// a failure of the test; `record(_:)` takes it as no answer instead.
             private func askSpringBoard() -> Bool {
-                XCUIApplication(bundleIdentifier: "com.apple.springboard").windows.firstMatch
-                    .waitForExistence(timeout: Self.springBoardQuestionTimeout)
+                let continues = continueAfterFailure
+                continueAfterFailure = true
+                springBoardAnswers = true
+                defer {
+                    springBoardAnswers = nil
+                    continueAfterFailure = continues
+                }
+                _ = XCUIApplication(bundleIdentifier: "com.apple.springboard").windows.firstMatch.exists
+                return springBoardAnswers == true
             }
 
             /// Says of every failure after a drag when the finger moved and whether SpringBoard answers now, so a stuck
             /// simulator is not taken for a lost scroll. Printed as well: XCTest has spent 100 s on recording a failure,
             /// and the time limit can cut it off.
             override func record(_ issue: XCTIssue) {
+                if springBoardAnswers != nil {
+                    // Anything else that fails while the question is out, a crash of the app say, is a failure.
+                    guard issue.compactDescription.contains(Self.queryTimeout) else { return super.record(issue) }
+                    springBoardAnswers = false
+                    return
+                }
                 guard !dragTimes.isEmpty else { return super.record(issue) }
                 let start = Date()
-                let answered = askSpringBoard()
+                let answered = mayAskSpringBoard ? askSpringBoard() : nil
                 let took = String(format: "%.1f s", Date().timeIntervalSince(start))
                 let drags = dragTimes.map { "\(Self.clock.string(from: $0.start)) to \(Self.clock.string(from: $0.end))" }
-                let report = "SpringBoard \(answered ? "answered in" : "did not answer in") \(took), "
-                    + "asked at \(Self.clock.string(from: start)); drags: \(drags.joined(separator: ", "))"
+                let state = answered.map { "\($0 ? "answered" : "did not answer") in \(took)" } ?? "not asked, too late in the test"
+                let report = "SpringBoard \(state), at \(Self.clock.string(from: start)); drags: \(drags.joined(separator: ", "))"
                 print("drag-failure: \(issue.compactDescription) [\(report)]")
                 var issue = issue
                 issue.compactDescription += " [\(report)]"
