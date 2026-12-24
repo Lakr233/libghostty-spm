@@ -35,6 +35,15 @@ struct TerminalScrollOffsetMappingTests {
     }
 
     @Test
+    func `a drag the scroll view missed goes as far as the finger, inside the range`() {
+        #expect(TerminalScrollOffsetMapping.offset(dragging: 1996, by: 34, maxOffset: 1996) == 1962)
+        #expect(TerminalScrollOffsetMapping.offset(dragging: 1900, by: -34, maxOffset: 1996) == 1934)
+        #expect(TerminalScrollOffsetMapping.offset(dragging: 20, by: 34, maxOffset: 1996) == 0)
+        #expect(TerminalScrollOffsetMapping.offset(dragging: 1996, by: -34, maxOffset: 1996) == 1996)
+        #expect(TerminalScrollOffsetMapping.offset(dragging: 0, by: 34, maxOffset: 0) == 0)
+    }
+
+    @Test
     func `an offset maps to whole engine pixels inside the range`() {
         #expect(mapping.enginePixels(offsetPixels: 1000.4) == 1000)
         #expect(mapping.enginePixels(offsetPixels: 1000.6) == 1001)
