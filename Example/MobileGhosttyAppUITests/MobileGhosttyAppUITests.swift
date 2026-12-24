@@ -22,10 +22,6 @@ import XCTest
                 throw XCTSkip("Inline selection is disabled in this test pass")
             }
             app = XCUIApplication()
-            app.launchArguments = ["--ui-testing"]
-            if ProcessInfo.processInfo.environment["LIBGHOSTTY_INLINE_SELECTION"] == "0" {
-                app.launchArguments.append("--no-inline-selection")
-            }
             installSystemAlertHandler()
             #if !targetEnvironment(macCatalyst)
                 XCUIDevice.shared.orientation = launchOrientation
@@ -41,8 +37,14 @@ import XCTest
         /// Pins the app to English so menu titles and key labels match the
         /// strings below on any host language (a Chinese system localizes
         /// UIKit's edit menu and the keyboard's Space and Return keys).
-        private func launchApp() {
-            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        ///
+        /// Every launch goes through here: a test that set `launchArguments` itself dropped `--no-inline-selection`
+        /// and ran with inline selection on in the pass that turns it off.
+        private func launchApp(_ arguments: [String] = []) {
+            app.launchArguments = ["--ui-testing"] + arguments + ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            if ProcessInfo.processInfo.environment["LIBGHOSTTY_INLINE_SELECTION"] == "0" {
+                app.launchArguments.append("--no-inline-selection")
+            }
             app.launch()
         }
 
@@ -396,9 +398,7 @@ import XCTest
 
         #if !targetEnvironment(macCatalyst)
             func testInlineLongPressSelectionCopiesWithAccessoryCommand() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-copy-fixture"]
-                launchApp()
+                launchApp(["--ui-testing-copy-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 requireSoftwareKeyboard(in: terminal)
@@ -427,12 +427,8 @@ import XCTest
 
             func testInlinePublicKeyCopiesWithExplicitAndStickyCommand() throws {
                 for sticky in [false, true] {
-                    app.terminate()
-                    app.launchArguments = ["--ui-testing", "--ui-testing-copy-fixture", "--ui-testing-public-copy"]
-                    if sticky {
-                        app.launchArguments.append("--ui-testing-sticky-copy")
-                    }
-                    launchApp()
+                    launchApp(["--ui-testing-copy-fixture", "--ui-testing-public-copy"]
+                        + (sticky ? ["--ui-testing-sticky-copy"] : []))
                     let terminal = try requireTerminalInteractionTarget()
                     waitForOutputLine("touch-copy-ready")
                     // Before the copy: raising the keyboard can type through
@@ -457,9 +453,7 @@ import XCTest
             }
 
             func testInlineKeyCommandsAndAccessoryArrowsClearSelection() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-copy-fixture", "--ui-testing-key-commands"]
-                launchApp()
+                launchApp(["--ui-testing-copy-fixture", "--ui-testing-key-commands"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 for input in ["arrow", "control", "escape"] {
@@ -498,12 +492,7 @@ import XCTest
 
             func testInlineTouchSelectionKeepsKeyboardHidden() throws {
                 for capturesMouse in [false, true] {
-                    app.terminate()
-                    app.launchArguments = ["--ui-testing", "--ui-testing-hidden-selection"]
-                    if capturesMouse {
-                        app.launchArguments.append("--ui-testing-mouse-capture")
-                    }
-                    launchApp()
+                    launchApp(["--ui-testing-hidden-selection"] + (capturesMouse ? ["--ui-testing-mouse-capture"] : []))
                     let terminal = try requireTerminalInteractionTarget()
                     waitForOutputLine("touch-copy-ready")
                     XCTAssertFalse(app.keyboards.firstMatch.exists)
@@ -545,9 +534,7 @@ import XCTest
             }
 
             func testInlineSelectFromWhitespaceAllowsBothHandlesToTrimTheText() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-hidden-selection"]
-                launchApp()
+                launchApp(["--ui-testing-hidden-selection"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 24).press(forDuration: Self.longPressDuration)
@@ -583,8 +570,6 @@ import XCTest
 
             func testInlineSelectionSwitchesBetweenTouchPointerAndKeyboard() throws {
                 guard isIPad else { throw XCTSkip("Pointer mixing requires iPad") }
-                app.terminate()
-                app.launchArguments = ["--ui-testing"]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\necho mixed-input left middle right\n", in: terminal)
@@ -622,8 +607,6 @@ import XCTest
             }
 
             func testInlinePinchChangesTheGridAndKeepsTypingUsable() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing"]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 let original = try XCTUnwrap(terminalGridSize(in: terminal))
@@ -635,8 +618,6 @@ import XCTest
             }
 
             func testInlineSingleTapTogglesKeyboardAndKeepsNativeAccessory() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing"]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo tap-keyboard\n", in: terminal)
@@ -655,8 +636,6 @@ import XCTest
             }
 
             func testInlineSingleTapClosesMenuBeforeTogglingKeyboard() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing"]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo menu-priority\n", in: terminal)
@@ -671,9 +650,7 @@ import XCTest
             }
 
             func testInlineLongPressDragExtendsSelectionAndOpensMenuOnLift() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-link-fixture"]
-                launchApp()
+                launchApp(["--ui-testing-link-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
                 let start = pointerCell(in: terminal, column: 2, row: 3)
@@ -687,9 +664,7 @@ import XCTest
             }
 
             func testTouchTapOpensWebLinksAndRespectsCommand() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture"]
-                launchApp()
+                launchApp(["--ui-testing-open-url", "--ui-testing-link-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
                 XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
@@ -742,12 +717,7 @@ import XCTest
                 XCTAssertEqual(opened.value as? String ?? "", beforePlainNonWeb)
 
                 // If the host declines the URL, the plain tap falls back to toggling the keyboard.
-                app.terminate()
-                app.launchArguments = [
-                    "--ui-testing", "--ui-testing-open-url", "--ui-testing-decline-open-url",
-                    "--ui-testing-link-fixture",
-                ]
-                launchApp()
+                launchApp(["--ui-testing-open-url", "--ui-testing-decline-open-url", "--ui-testing-link-fixture"])
                 let declinedTerminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
                 XCTAssertTrue(waitForKeyboardFocus(in: declinedTerminal, timeout: 4))
@@ -757,9 +727,7 @@ import XCTest
             }
 
             func testInlineTouchMenuOpensLinks() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-open-url", "--ui-testing-link-fixture"]
-                launchApp()
+                launchApp(["--ui-testing-open-url", "--ui-testing-link-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
                 let opened = app.staticTexts["terminal.openedURL"]
@@ -794,9 +762,7 @@ import XCTest
             }
 
             func testInlineSelectionMenuAndCopy() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-pasteboard", "--ui-testing-host-menu"]
-                launchApp()
+                launchApp(["--ui-testing-pasteboard", "--ui-testing-host-menu"])
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\n", in: terminal)
                 typeTerminalText("echo inline-selection 你好\n", in: terminal)
@@ -855,9 +821,7 @@ import XCTest
             }
 
             func testInlineMenuHidesUnavailablePasteAndProvidesHostActions() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-touch-menu"]
-                launchApp()
+                launchApp(["--ui-testing-touch-menu"])
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\n", in: terminal)
                 typeTerminalText("echo inline-selection\n", in: terminal)
@@ -922,8 +886,6 @@ import XCTest
             }
 
             func testInlineDoubleTripleTapAndSelectionDismissal() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing"]
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\n" + String(repeating: "echo alpha beta\n", count: 25), in: terminal)
@@ -948,12 +910,10 @@ import XCTest
             }
 
             func testInlineSelectionScrollsAtBothEdgesAndCopiesHistory() throws {
-                app.terminate()
                 // The app writes the 45 commands itself: XCTest types a string
                 // this long key by key whenever the keyboard is down, slower
                 // than the test waits, and returns before it has all arrived.
-                app.launchArguments = ["--ui-testing", "--ui-testing-history-fixture"]
-                launchApp()
+                launchApp(["--ui-testing-history-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
                 let output = app.descendants(matching: .any)["terminal.output"].firstMatch
@@ -1413,9 +1373,7 @@ import XCTest
             /// precision scroll leaves a fraction is
             /// `AppTerminalViewScrollBehaviorTests`' to check.
             func testFingerScrollMovesARowAtATime() throws {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-history-fixture", "--ui-testing-scroll-rows"]
-                launchApp()
+                launchApp(["--ui-testing-history-fixture", "--ui-testing-scroll-rows"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
                 let before = viewportText().components(separatedBy: "\n")
@@ -1473,12 +1431,9 @@ import XCTest
             private func restingAnywhereOutputNumber(
                 atRowFraction fraction: Double,
             ) throws -> (point: XCUICoordinate, digits: String, line: String, terminal: XCUIElement) {
-                app.terminate()
-                app.launchArguments = [
-                    "--ui-testing", "--ui-testing-history-fixture", "--ui-testing-scroll-anywhere",
-                    "--ui-testing-rest-rows=3.25",
-                ]
-                launchApp()
+                launchApp([
+                    "--ui-testing-history-fixture", "--ui-testing-scroll-anywhere", "--ui-testing-rest-rows=3.25",
+                ])
                 let terminal = try requireTerminalInteractionTarget()
                 let scroll = app.staticTexts["terminal.scroll"]
                 XCTAssertTrue(scroll.waitForExistence(timeout: 4))
@@ -1519,9 +1474,7 @@ import XCTest
                 dragging drags: [Double?],
                 until accepted: (Double) -> Bool = { _ in true },
             ) throws -> Double {
-                app.terminate()
-                app.launchArguments = ["--ui-testing", "--ui-testing-history-fixture"] + arguments
-                launchApp()
+                launchApp(["--ui-testing-history-fixture"] + arguments)
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
                 let geometry = app.staticTexts["terminal.grid"]
