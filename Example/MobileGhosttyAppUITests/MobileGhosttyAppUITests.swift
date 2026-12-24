@@ -1558,10 +1558,12 @@ import XCTest
                 } while springBoardWait < Self.springBoardPatience
                 // One that answers slowly to the end delays the drag and does not lose it.
                 if !answered {
-                    dragTimes = []
-                    XCTFail(String(
+                    let report = String(
                         format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made", springBoardWait,
-                    ))
+                    )
+                    print("drag-failure: \(report)")
+                    dragTimes = []
+                    XCTFail(report)
                 }
             }
 
