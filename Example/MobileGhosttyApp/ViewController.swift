@@ -168,6 +168,7 @@ final class ViewController: UIViewController {
                 openedURLAccessibility = openedURL
                 openedURL.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(openedURL)
+                view.addSubview(TerminalFocusAccessibilityView(terminalView: terminalView))
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-scroll-anywhere") {
                     terminalView.configuration.scrollBehavior = .restsAnywhere
                 }

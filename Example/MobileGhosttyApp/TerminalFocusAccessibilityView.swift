@@ -1,0 +1,67 @@
+#if DEBUG
+    import UIKit
+
+    /// Whether the terminal takes keys right now, as the app sees it, for
+    /// tests that type or tap after a launch, a return from the Home screen
+    /// or another tap (`terminal.focus`).
+    ///
+    /// XCTest reports the app in the foreground before its scene is active,
+    /// and keyboard focus while the keyboard is still on its way. Text typed
+    /// in between is lost, and a tap there does not toggle the keyboard.
+    final class TerminalFocusAccessibilityView: UIView {
+        private enum Keyboard {
+            case hidden, moving, shown
+        }
+
+        private weak var terminalView: UIView?
+        private var keyboard = Keyboard.hidden
+
+        init(terminalView: UIView) {
+            self.terminalView = terminalView
+            super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            isAccessibilityElement = true
+            accessibilityTraits = .staticText
+            accessibilityIdentifier = "terminal.focus"
+            accessibilityLabel = "Terminal Focus"
+            isUserInteractionEnabled = false
+            alpha = 0.01
+            for (name, selector) in [
+                (UIResponder.keyboardWillShowNotification, #selector(keyboardWillMove)),
+                (UIResponder.keyboardWillHideNotification, #selector(keyboardWillMove)),
+                (UIResponder.keyboardDidShowNotification, #selector(keyboardDidMove)),
+                (UIResponder.keyboardDidHideNotification, #selector(keyboardDidMove)),
+            ] {
+                NotificationCenter.default.addObserver(self, selector: selector, name: name, object: nil)
+            }
+        }
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override var accessibilityValue: String? {
+            get {
+                let isActive = window?.windowScene?.activationState == .foregroundActive
+                let isFocused = window?.isKeyWindow == true && terminalView?.isFirstResponder == true
+                return """
+                {"isActive":\(isActive),"isFocused":\(isFocused),\
+                "keyboard":"\(keyboard)"}
+                """
+            }
+            set {}
+        }
+
+        @objc private func keyboardWillMove() {
+            keyboard = .moving
+        }
+
+        /// The input accessory bar alone counts as the keyboard, as it does
+        /// for the terminal: a hide can end with the bar still on screen.
+        @objc private func keyboardDidMove(_ notification: Notification) {
+            let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            let screen = window?.windowScene?.screen.bounds
+            keyboard = frame.flatMap { frame in screen.map(frame.intersects) } == true ? .shown : .hidden
+        }
+    }
+#endif

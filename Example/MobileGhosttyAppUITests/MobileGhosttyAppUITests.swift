@@ -34,6 +34,10 @@ import XCTest
         /// as a single tap: no menu, and the keyboard toggled away.
         private static let longPressDuration: TimeInterval = 1.2
 
+        /// How long the app may take to take the keyboard after a launch or a
+        /// return to the front.
+        private static let launchTimeout: TimeInterval = 30
+
         /// Pins the app to English so menu titles and key labels match the
         /// strings below on any host language (a Chinese system localizes
         /// UIKit's edit menu and the keyboard's Space and Return keys).
@@ -190,7 +194,7 @@ import XCTest
 
             func testSoftwareKeyboardToggleResizesAndKeepsTerminalUsable() throws {
                 let terminal = try requireTerminalInteractionTarget()
-                XCTAssertTrue(prepareTerminalForTyping(terminal))
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let keyboard = app.keyboards.firstMatch
                 guard keyboard.waitForExistence(timeout: 3) else {
                     throw XCTSkip("No software keyboard: the simulator has a hardware keyboard connected")
@@ -199,10 +203,10 @@ import XCTest
                 let shownHeight = terminal.frame.height
 
                 for cycle in 1 ... 3 {
-                    tapTerminal(in: terminal)
+                    toggleKeyboard(in: terminal, to: false)
                     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4), "Keyboard stayed up, cycle \(cycle)")
                     XCTAssertGreaterThan(terminal.frame.height, shownHeight, "Terminal did not grow, cycle \(cycle)")
-                    tapTerminal(in: terminal)
+                    toggleKeyboard(in: terminal, to: true)
                     XCTAssertTrue(keyboard.waitForExistence(timeout: 4), "Keyboard did not return, cycle \(cycle)")
                 }
                 capture("keyboard-toggled")
@@ -218,7 +222,7 @@ import XCTest
             /// click must not pin a blank row the resize would trim.
             func testLowTapRaisingKeyboardKeepsScreenContent() throws {
                 let terminal = try requireTerminalInteractionTarget()
-                XCTAssertTrue(prepareTerminalForTyping(terminal))
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let keyboard = app.keyboards.firstMatch
                 guard keyboard.waitForExistence(timeout: 3) else {
                     throw XCTSkip("No software keyboard: the simulator has a hardware keyboard connected")
@@ -226,7 +230,7 @@ import XCTest
                 typeTerminalText("clear\necho low-tap-anchor\n", in: terminal)
                 waitForOutputLine("low-tap-anchor")
 
-                tapTerminal(in: terminal)
+                toggleKeyboard(in: terminal, to: false)
                 XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4))
                 let low = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
                 if isIPad {
@@ -234,6 +238,7 @@ import XCTest
                 } else {
                     low.press(forDuration: 0.01)
                 }
+                waitForKeyboardFocus(in: terminal)
                 XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
                 // Let the keyboard's resize reach the grid before reading it.
                 RunLoop.current.run(until: Date().addingTimeInterval(1.5))
@@ -379,7 +384,7 @@ import XCTest
                 command.tap()
                 app.keys["c"].tap()
                 XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
-                XCTAssertFalse(app.menuItems["Copy"].exists)
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
 
                 // Copy spends the armed modifier; ordinary typing and the
                 // next Command shortcut must still reach the shell afterwards.
@@ -408,7 +413,7 @@ import XCTest
                     XCTAssertTrue(app.menuItems["Send Key"].waitForExistence(timeout: 4))
                     app.menuItems["Send Key"].tap()
                     XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
-                    XCTAssertFalse(app.menuItems["Copy"].exists)
+                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
 
                     // A public key spends an armed modifier exactly once.
                     tapSoftwareKeys("echo x")
@@ -438,9 +443,8 @@ import XCTest
                     XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
                     // A range kept behind the dismissed menu would take this
                     // tap instead of the keyboard.
-                    let focused = waitForKeyboardFocus(in: terminal, timeout: 0)
-                    tapTerminal(in: terminal)
-                    XCTAssertTrue(waitForKeyboardFocus(!focused, in: terminal, timeout: 4))
+                    let settled = try XCTUnwrap(waitForSettledKeyboard())
+                    toggleKeyboard(in: terminal, to: !settled.isFocused)
                 }
             }
 
@@ -450,7 +454,7 @@ import XCTest
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
                 XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
                 XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
@@ -554,7 +558,7 @@ import XCTest
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 4).doubleTap()
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
                 XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
                 let copied = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 3))
@@ -586,12 +590,10 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo tap-keyboard\n", in: terminal)
                 XCTAssertTrue(app.buttons["Control"].exists)
-                tapTerminal(in: terminal)
-                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
+                toggleKeyboard(in: terminal, to: false)
                 XCTAssertFalse(app.buttons["Control"].isHittable)
                 capture("inline-keyboard-hidden")
-                tapTerminal(in: terminal)
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                toggleKeyboard(in: terminal, to: true)
                 XCTAssertTrue(app.buttons["Control"].waitForExistence(timeout: 4))
                 XCTAssertFalse(app.menuItems["Select"].exists)
                 capture("inline-keyboard-shown")
@@ -604,10 +606,9 @@ import XCTest
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
-                XCTAssertFalse(app.menuItems["Select"].exists)
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 2))
-                tapTerminal(in: terminal)
-                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
+                XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: 4))
+                waitForKeyboardFocus(in: terminal)
+                toggleKeyboard(in: terminal, to: false)
             }
 
             func testInlineLongPressDragExtendsSelectionAndOpensMenuOnLift() throws {
@@ -632,7 +633,7 @@ import XCTest
                 launchApp(["--ui-testing-open-url", "--ui-testing-link-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 4))
+                waitForKeyboardFocus(in: terminal)
                 let opened = app.staticTexts["terminal.openedURL"]
                 XCTAssertTrue(opened.waitForExistence(timeout: 4))
 
@@ -646,15 +647,14 @@ import XCTest
 
                 // Plain tap on an http(s) URL opens it without toggling the keyboard.
                 shortTap(pointerCell(in: terminal, column: 10, row: 0))
-                waitFor("the tapped link opened", timeout: 4, read: { opened.value as? String }) {
-                    $0 == "https://example.com/tap"
-                }
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
+                waitForOpenedURL("https://example.com/tap", in: opened)
+                XCTAssertEqual(opened.value as? String, "https://example.com/tap")
+                waitForKeyboardFocus(in: terminal)
 
                 // Plain tap on an OSC 8 http(s) hyperlink opens its URI without toggling the keyboard.
                 shortTap(pointerCell(in: terminal, column: 4, row: 1))
                 waitForOpenedURL("https://example.com/osc8", in: opened)
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
+                waitForKeyboardFocus(in: terminal)
 
                 // Command armed on the accessory bar opens non-web links too, leaving the keyboard alone.
                 let command = app.buttons["Command"]
@@ -662,21 +662,21 @@ import XCTest
                 command.tap()
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
                 waitForOpenedURL("mailto:test@example.com", in: opened)
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
+                waitForKeyboardFocus(in: terminal)
 
                 // Plain tap on a non-web link toggles the keyboard and does not open it again.
                 let beforePlainNonWeb = opened.value as? String ?? ""
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
-                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
+                waitForKeyboardFocus(false, in: terminal)
                 XCTAssertEqual(opened.value as? String ?? "", beforePlainNonWeb)
 
                 // If the host declines the URL, the plain tap falls back to toggling the keyboard.
                 launchApp(["--ui-testing-open-url", "--ui-testing-decline-open-url", "--ui-testing-link-fixture"])
                 let declinedTerminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
-                XCTAssertTrue(waitForKeyboardFocus(in: declinedTerminal, timeout: 4))
+                waitForKeyboardFocus(in: declinedTerminal)
                 shortTap(pointerCell(in: declinedTerminal, column: 10, row: 0))
-                XCTAssertTrue(waitForKeyboardFocus(false, in: declinedTerminal, timeout: 4))
+                waitForKeyboardFocus(false, in: declinedTerminal)
             }
 
             func testInlineTouchMenuOpensLinks() throws {
@@ -850,8 +850,8 @@ import XCTest
                 wordPoint.doubleTap()
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
-                XCTAssertFalse(app.menuItems["Copy"].exists)
-                XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 2))
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                waitForKeyboardFocus(in: terminal)
             }
 
             func testInlineSelectionScrollsAtBothEdgesAndCopiesHistory() throws {
@@ -1007,9 +1007,9 @@ import XCTest
             typeTerminalText("Mixed input: English 中文 日本語 123\n", in: terminal)
             capture("06-multilingual-input")
 
-            tapTerminal(in: terminal)
+            toggleKeyboard(in: terminal, to: false)
             capture("07-tap-dismiss-keyboard")
-            tapTerminal(in: terminal)
+            toggleKeyboard(in: terminal, to: true)
             capture("08-tap-refocus")
 
             typeTerminalText("help\n", in: terminal)
@@ -1157,39 +1157,62 @@ import XCTest
                 element.coordinate(withNormalizedOffset: terminalInteractionOffset).click()
                 app.typeText(text)
             #else
-                if !isIPad, !prepareTerminalForTyping(element) {
-                    return
-                }
+                // No tap to bring the keyboard up: the terminal has it unless
+                // a test took it away, and a tap on a keyboard that is only
+                // late sends it off again.
+                waitForKeyboardFocus(in: element, timeout: Self.launchTimeout)
                 element.typeText(text)
             #endif
         }
 
-        #if !targetEnvironment(macCatalyst)
-            private func prepareTerminalForTyping(_ element: XCUIElement) -> Bool {
-                if waitForKeyboardFocus(in: element, timeout: 0.5) {
-                    return true
-                }
+        /// Taps the terminal and waits for the keyboard the tap toggles; a
+        /// tap before that is done does not toggle it back. A click on the
+        /// Mac toggles nothing.
+        private func toggleKeyboard(in terminal: XCUIElement, to shown: Bool) {
+            tapTerminal(in: terminal)
+            #if !targetEnvironment(macCatalyst)
+                waitForKeyboardFocus(shown, in: terminal)
+            #endif
+        }
 
-                for _ in 0 ..< 2 {
-                    tapTerminal(in: element)
-                    if waitForKeyboardFocus(in: element, timeout: 2) {
-                        return true
-                    }
-                }
-                XCTFail("Terminal did not acquire keyboard focus before typing")
-                return false
+        #if !targetEnvironment(macCatalyst)
+            /// What the app's `terminal.focus` element says about taking keys.
+            private struct TerminalFocus: Decodable {
+                var isActive: Bool
+                var isFocused: Bool
+                /// `shown` (the input accessory bar alone counts), `hidden`,
+                /// or `moving` between the two.
+                var keyboard: String
             }
 
+            private func terminalFocus() throws -> TerminalFocus? {
+                let value = try app.staticTexts["terminal.focus"].snapshot().value as? String
+                return try value.map { try JSONDecoder().decode(TerminalFocus.self, from: Data($0.utf8)) }
+            }
+
+            private func waitForSettledKeyboard() -> TerminalFocus? {
+                waitFor("a keyboard at rest", timeout: Self.launchTimeout, read: terminalFocus) {
+                    $0.isActive && $0.keyboard == ($0.isFocused ? "shown" : "hidden")
+                }
+            }
+
+            /// Waits for the terminal to have the keyboard, or to have given
+            /// it up, its animation included.
             private func waitForKeyboardFocus(
                 _ focused: Bool = true,
                 in element: XCUIElement,
-                timeout: TimeInterval,
-            ) -> Bool {
+                timeout: TimeInterval = 15,
+                file: StaticString = #filePath,
+                line: UInt = #line,
+            ) {
+                waitFor("the keyboard \(focused ? "up" : "away")", timeout: timeout, file: file, line: line, read: terminalFocus) {
+                    $0.isActive && $0.isFocused == focused && $0.keyboard == (focused ? "shown" : "hidden")
+                }
                 waitFor(
-                    "hasKeyboardFocus == \(focused)", timeout: timeout, failing: false,
+                    "hasKeyboardFocus == \(focused)", timeout: timeout, file: file, line: line,
                     read: { element.value(forKey: "hasKeyboardFocus") as? Bool },
                     until: { $0 == focused },
-                ) != nil
+                )
             }
 
             private func waitForOpenedURL(_ url: String, in opened: XCUIElement) {
@@ -1232,29 +1255,22 @@ import XCTest
                 return rightClick
             }
 
-            /// The fixture's first responder raises the keyboard, but on a
-            /// loaded runner it can arrive late or not at all. On an iPad the
-            /// simulator can start with only the accessory bar up, as if a
-            /// hardware keyboard were attached, until XCTest first types; a
-            /// tap cannot fix that, since it toggles the focused terminal's
-            /// keyboard away. So: a typed space and its deletion while the
-            /// terminal is focused (the shell line ends unchanged), a tap only
-            /// while it is not. That typing can replace the pasteboard, so call
-            /// this before a copy, never between a copy and its paste.
+            /// The software keyboard's keys, for tests that tap them. On an
+            /// iPad the simulator can start with only the accessory bar up, as
+            /// if a hardware keyboard were attached, until XCTest first types;
+            /// a tap cannot fix that, since it toggles the focused terminal's
+            /// keyboard away. So: a typed space and its deletion, which leave
+            /// the shell line unchanged. That typing can replace the
+            /// pasteboard, so call this before a copy, never between a copy
+            /// and its paste.
             private func requireSoftwareKeyboard(in terminal: XCUIElement) {
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let key = app.keys["c"]
-                for attempt in 0 ..< 3 {
-                    if waitFor("software keys", timeout: 4, failing: false, read: { key.isHittable }, until: { $0 }) != nil {
-                        return
-                    }
-                    guard attempt < 2 else { break }
-                    if app.buttons["Command"].isHittable {
-                        terminal.typeText(" " + XCUIKeyboardKey.delete.rawValue)
-                    } else {
-                        tapTerminal(in: terminal)
-                    }
+                if waitFor("software keys", timeout: 4, failing: false, read: { key.isHittable }, until: { $0 }) != nil {
+                    return
                 }
-                XCTFail("Software keyboard never appeared")
+                typeTerminalText(" " + XCUIKeyboardKey.delete.rawValue, in: terminal)
+                waitFor("software keys", timeout: 15, read: { key.isHittable }) { $0 }
             }
 
             private func tapSoftwareKeys(_ text: String) {
@@ -1269,9 +1285,9 @@ import XCTest
 
             private func dismissTerminalKeyboard(in element: XCUIElement) {
                 // Hardware input can retain focus while the software keyboard is hidden.
+                _ = waitForSettledKeyboard()
                 guard app.keys["q"].exists, app.keys["q"].isHittable else { return }
-                tapTerminal(in: element)
-                XCTAssertTrue(waitForKeyboardFocus(false, in: element, timeout: 4))
+                toggleKeyboard(in: element, to: false)
             }
         #endif
 
