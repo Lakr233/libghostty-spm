@@ -33,16 +33,23 @@
         /// When the finger had gone far enough for a pan, by the touch's own time.
         private var recognizableAt: TimeInterval?
 
+        /// How long ago the finger had gone far enough for a pan, this one or another on the same touches.
+        var recognitionDelay: TimeInterval {
+            recognizableAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        }
+
+        /// The finger's way since it landed, up to `point`; nil when more than one landed.
+        func fingerTravel(to point: CGPoint, in view: UIView) -> CGPoint? {
+            guard landedTouches == 1 else { return nil }
+            let landing = view.convert(landingInWindow, from: nil)
+            return CGPoint(x: point.x - landing.x, y: point.y - landing.y)
+        }
+
         /// What the translation leaves out if the pan, which begins now, is late; zero when more than one finger landed.
         func untoldTravel(in view: UIView) -> CGPoint {
-            guard landedTouches == 1, let recognizableAt else { return .zero }
-            let landing = view.convert(landingInWindow, from: nil)
-            let point = location(in: view)
-            return TerminalTouchPanTravel.untold(
-                by: translation(in: view),
-                of: CGPoint(x: point.x - landing.x, y: point.y - landing.y),
-                delay: ProcessInfo.processInfo.systemUptime - recognizableAt,
-            )
+            fingerTravel(to: location(in: view), in: view).map {
+                TerminalTouchPanTravel.untold(by: translation(in: view), of: $0, delay: recognitionDelay)
+            } ?? .zero
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {

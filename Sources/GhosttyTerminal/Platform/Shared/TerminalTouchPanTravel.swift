@@ -35,10 +35,15 @@ enum TerminalTouchPanTravel {
     /// What the first `translation` of a pan leaves out of `fingerTravel`, the finger's way since it landed, if the pan
     /// began late: `delay` after the finger had gone the recognition distance.
     static func untold(by translation: CGPoint, of fingerTravel: CGPoint, delay: TimeInterval) -> CGPoint {
-        let untold = CGPoint(x: fingerTravel.x - translation.x, y: fingerTravel.y - translation.y)
-        let distance = hypot(untold.x, untold.y)
-        guard delay > recognitionTime, distance > recognitionDistance else { return .zero }
+        guard delay > recognitionTime else { return .zero }
+        return recognized(CGPoint(x: fingerTravel.x - translation.x, y: fingerTravel.y - translation.y))
+    }
+
+    /// `way` less the recognition distance: what a pan begun on time would tell of it.
+    static func recognized(_ way: CGPoint) -> CGPoint {
+        let distance = hypot(way.x, way.y)
+        guard distance > recognitionDistance else { return .zero }
         let part = 1 - recognitionDistance / distance
-        return CGPoint(x: untold.x * part, y: untold.y * part)
+        return CGPoint(x: way.x * part, y: way.y * part)
     }
 }

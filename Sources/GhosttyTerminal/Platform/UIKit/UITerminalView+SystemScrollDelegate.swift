@@ -120,7 +120,8 @@
                 systemScrollCancelAlign()
                 systemScroll.isUIKitMoving = false
                 systemScroll.caughtDirection = 0
-                systemScroll.drag.began()
+                let delay = touchSelection.scrollGesture?.recognitionDelay ?? 0
+                systemScroll.drag.began(late: delay > TerminalTouchPanTravel.recognitionTime)
                 momentumScroll.panIsActive = true
                 momentumScroll.settleToken += 1
                 softwareKeyboard.tapCandidateArmed = false
@@ -155,8 +156,10 @@
                 _ scrollView: UIScrollView,
                 targetContentOffset: UnsafeMutablePointer<CGPoint>,
             ) {
-                guard !systemScrollIsOutOfRange, let lost = systemScroll.drag.takeLostTravel(
-                    scrollView.panGestureRecognizer.translation(in: self).y,
+                let pan = scrollView.panGestureRecognizer
+                guard pan.state == .ended, !systemScrollIsOutOfRange, let lost = systemScroll.drag.takeLostTravel(
+                    pan.translation(in: self).y,
+                    fingerTravel: touchSelection.scrollGesture?.fingerTravel(to: pan.location(in: self), in: self),
                     from: scrollView.contentOffset.y,
                     landing: targetContentOffset.pointee.y,
                     maxOffset: max(0, scrollView.contentSize.height - scrollView.bounds.height),
