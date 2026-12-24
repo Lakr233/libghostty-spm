@@ -106,7 +106,7 @@ final class GhosttyTerminalAppUITests: XCTestCase {
             app.typeKey("h", modifierFlags: .command)
             XCTAssertTrue(waitForAppHidden(timeout: 5), "App did not hide, cycle \(cycle)")
             app.activate()
-            XCTAssertTrue(terminal.waitForHittable(timeout: 5), "Terminal did not come back, cycle \(cycle)")
+            waitFor("the terminal back, cycle \(cycle)", timeout: 5, read: { terminal.isHittable }) { $0 }
             capture("unhidden-\(cycle)")
             XCTAssertTrue(Self.outputLines(of: viewportText()).contains("before-hide"))
 
@@ -205,17 +205,7 @@ final class GhosttyTerminalAppUITests: XCTestCase {
         timeout: TimeInterval = 8,
         until condition: (String) -> Bool,
     ) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let text = viewportText()
-            if condition(text) {
-                return text
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        } while Date() < deadline
-        log("viewport-timeout", "\(description)\n---\n\(viewportText())")
-        XCTFail("Viewport never showed: \(description)")
-        return nil
+        waitFor("viewport: \(description)", timeout: timeout, read: { viewportText() }, until: condition)
     }
 
     private func waitForOutputLine(_ line: String) {
@@ -252,15 +242,9 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     /// wait times out although the app hid.
     private func waitForAppHidden(timeout: TimeInterval) -> Bool {
         let bundleIdentifier = "wiki.qaq.GhosttyTerminalApp"
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
-            if running.contains(where: \.isHidden) {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        return false
+        return waitFor("the app hidden", timeout: timeout, failing: false, read: {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).contains(where: \.isHidden)
+        }, until: { $0 }) != nil
     }
 
     private func dragWindowRightEdge(_ window: XCUIElement, by dx: CGFloat) {
@@ -272,14 +256,7 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     }
 
     private func waitForFrameWidth(of window: XCUIElement, _ condition: (CGFloat) -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            if condition(window.frame.width) {
-                return
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        XCTFail("Window width never changed as expected; now \(window.frame.width)")
+        waitFor("the expected window width", timeout: 5, read: { window.frame.width }, until: condition)
     }
 
     private func requireTerminalInteractionTarget() throws -> XCUIElement {
@@ -431,14 +408,9 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     }
 
     private func copiedPasteboardText(timeout: TimeInterval) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            if let string = NSPasteboard.general.string(forType: .string) {
-                return string
-            }
-            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        } while Date() < deadline
-        return nil
+        waitFor("a copied selection", timeout: timeout, failing: false, read: {
+            NSPasteboard.general.string(forType: .string)
+        }, until: { _ in true })
     }
 
     private func log(_ name: String, _ value: String) {
@@ -454,15 +426,5 @@ final class GhosttyTerminalAppUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-}
-
-private extension XCUIElement {
-    func waitForHittable(timeout: TimeInterval) -> Bool {
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "isHittable == true"),
-            object: self,
-        )
-        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 }

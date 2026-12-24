@@ -267,17 +267,7 @@ import XCTest
             timeout: TimeInterval = 8,
             until condition: (String) -> Bool,
         ) -> String? {
-            let deadline = Date().addingTimeInterval(timeout)
-            repeat {
-                let text = viewportText()
-                if condition(text) {
-                    return text
-                }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            } while Date() < deadline
-            log("viewport-timeout", "\(description)\n---\n\(viewportText())")
-            XCTFail("Viewport never showed: \(description)")
-            return nil
+            waitFor("viewport: \(description)", timeout: timeout, read: { viewportText() }, until: condition)
         }
 
         private func waitForOutputLine(_ line: String, timeout: TimeInterval = 8) {
@@ -300,20 +290,12 @@ import XCTest
 
         private func waitForGridSize(
             in terminal: XCUIElement,
-            timeout: TimeInterval = 10,
             until condition: (GridSize) -> Bool,
         ) -> GridSize? {
-            let deadline = Date().addingTimeInterval(timeout)
-            var last: GridSize?
-            repeat {
+            waitFor("the expected grid size", timeout: 10, read: {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-                last = terminalGridSize(in: terminal)
-                if let last, condition(last) {
-                    return last
-                }
-            } while Date() < deadline
-            XCTFail("Grid size never reached the expected value; last \(String(describing: last))")
-            return nil
+                return terminalGridSize(in: terminal)
+            }, until: condition)
         }
 
         private static func parseGridSize(_ viewport: String) -> GridSize? {
@@ -330,29 +312,24 @@ import XCTest
                 // A Cmd+H sent while the app is still settling after the
                 // previous unhide can be dropped; one retry tells that apart
                 // from an app that cannot hide.
-                var result = XCTWaiter.Result.timedOut
-                for _ in 1 ... 2 where result != .completed {
+                let window = app.windows.firstMatch
+                var isHidden = false
+                for _ in 1 ... 2 where !isHidden {
                     app.typeKey("h", modifierFlags: .command)
-                    let hidden = XCTNSPredicateExpectation(
-                        predicate: NSPredicate(format: "isHittable == false"),
-                        object: app.windows.firstMatch,
-                    )
-                    result = XCTWaiter.wait(for: [hidden], timeout: 5)
+                    isHidden = waitFor("the window hidden", timeout: 5, failing: false, read: { window.isHittable }) { !$0 } != nil
                 }
-                XCTAssertEqual(result, .completed)
+                XCTAssertTrue(isHidden, "The app did not hide")
                 app.activate()
-                XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 5))
+                XCTAssertTrue(window.waitForExistence(timeout: 5))
             #else
-                var result = XCTWaiter.Result.timedOut
-                for _ in 1 ... 2 where result != .completed {
+                var isAway = false
+                for _ in 1 ... 2 where !isAway {
                     XCUIDevice.shared.press(.home)
-                    let backgrounded = XCTNSPredicateExpectation(
-                        predicate: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue),
-                        object: app,
-                    )
-                    result = XCTWaiter.wait(for: [backgrounded], timeout: 5)
+                    isAway = waitFor("the app in the background", timeout: 5, failing: false, read: { app.state }) {
+                        $0 != .runningForeground
+                    } != nil
                 }
-                XCTAssertEqual(result, .completed)
+                XCTAssertTrue(isAway, "The app did not leave for the Home screen")
                 app.activate()
                 XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
             #endif
@@ -383,14 +360,7 @@ import XCTest
             }
 
             private func waitForFrameWidth(of window: XCUIElement, _ condition: (CGFloat) -> Bool) {
-                let deadline = Date().addingTimeInterval(5)
-                while Date() < deadline {
-                    if condition(window.frame.width) {
-                        return
-                    }
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-                }
-                XCTFail("Window width never changed as expected; now \(window.frame.width)")
+                waitFor("the expected window width", timeout: 5, read: { window.frame.width }, until: condition)
             }
         #endif
 
@@ -476,11 +446,7 @@ import XCTest
                     // tap instead of the keyboard.
                     let focused = waitForKeyboardFocus(in: terminal, timeout: 0)
                     tapTerminal(in: terminal)
-                    expectation(
-                        for: NSPredicate(format: "hasKeyboardFocus == %@", NSNumber(value: !focused)),
-                        evaluatedWith: terminal,
-                    )
-                    waitForExpectations(timeout: 4)
+                    XCTAssertTrue(waitForKeyboardFocus(!focused, in: terminal, timeout: 4))
                 }
             }
 
@@ -642,9 +608,7 @@ import XCTest
                 typeTerminalText("echo tap-keyboard\n", in: terminal)
                 XCTAssertTrue(app.buttons["Control"].exists)
                 tapTerminal(in: terminal)
-                let noFocus = NSPredicate(format: "hasKeyboardFocus == false")
-                expectation(for: noFocus, evaluatedWith: terminal)
-                waitForExpectations(timeout: 4)
+                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
                 XCTAssertFalse(app.buttons["Control"].isHittable)
                 capture("inline-keyboard-hidden")
                 tapTerminal(in: terminal)
@@ -666,8 +630,7 @@ import XCTest
                 XCTAssertFalse(app.menuItems["Select"].exists)
                 XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 2))
                 tapTerminal(in: terminal)
-                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: terminal)
-                waitForExpectations(timeout: 4)
+                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
             }
 
             func testInlineLongPressDragExtendsSelectionAndOpensMenuOnLift() throws {
@@ -706,20 +669,14 @@ import XCTest
 
                 // Plain tap on an http(s) URL opens it without toggling the keyboard.
                 shortTap(pointerCell(in: terminal, column: 10, row: 0))
-                let firstOpened = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value == %@", "https://example.com/tap"),
-                    object: opened,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [firstOpened], timeout: 4), .completed)
+                waitFor("the tapped link opened", timeout: 4, read: { opened.value as? String }) {
+                    $0 == "https://example.com/tap"
+                }
                 XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
 
                 // Plain tap on an OSC 8 http(s) hyperlink opens its URI without toggling the keyboard.
                 shortTap(pointerCell(in: terminal, column: 4, row: 1))
-                let secondOpened = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value CONTAINS %@", "https://example.com/osc8"),
-                    object: opened,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [secondOpened], timeout: 4), .completed)
+                waitForOpenedURL("https://example.com/osc8", in: opened)
                 XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
 
                 // Command armed on the accessory bar opens non-web links too, leaving the keyboard alone.
@@ -727,18 +684,13 @@ import XCTest
                 XCTAssertTrue(command.waitForExistence(timeout: 4))
                 command.tap()
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
-                let thirdOpened = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value CONTAINS %@", "mailto:test@example.com"),
-                    object: opened,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [thirdOpened], timeout: 4), .completed)
+                waitForOpenedURL("mailto:test@example.com", in: opened)
                 XCTAssertTrue(waitForKeyboardFocus(in: terminal, timeout: 1))
 
                 // Plain tap on a non-web link toggles the keyboard and does not open it again.
                 let beforePlainNonWeb = opened.value as? String ?? ""
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
-                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: terminal)
-                waitForExpectations(timeout: 4)
+                XCTAssertTrue(waitForKeyboardFocus(false, in: terminal, timeout: 4))
                 XCTAssertEqual(opened.value as? String ?? "", beforePlainNonWeb)
 
                 // If the host declines the URL, the plain tap falls back to toggling the keyboard.
@@ -752,8 +704,7 @@ import XCTest
                 waitForOutputLine("alpha beta gamma")
                 XCTAssertTrue(waitForKeyboardFocus(in: declinedTerminal, timeout: 4))
                 shortTap(pointerCell(in: declinedTerminal, column: 10, row: 0))
-                expectation(for: NSPredicate(format: "hasKeyboardFocus == false"), evaluatedWith: declinedTerminal)
-                waitForExpectations(timeout: 4)
+                XCTAssertTrue(waitForKeyboardFocus(false, in: declinedTerminal, timeout: 4))
             }
 
             func testInlineTouchMenuOpensLinks() throws {
@@ -770,22 +721,14 @@ import XCTest
                 XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: 4), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Copy"].exists)
                 app.menuItems["Open Link"].tap()
-                let firstOpened = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value CONTAINS %@", "https://example.com/tap"),
-                    object: opened,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [firstOpened], timeout: 4), .completed)
+                waitForOpenedURL("https://example.com/tap", in: opened)
                 XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
 
                 // Long press on a non-web OSC 8 link also leads the menu with Open Link.
                 pointerCell(in: terminal, column: 4, row: 2).press(forDuration: Self.longPressDuration)
                 XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: 4), app.debugDescription)
                 app.menuItems["Open Link"].tap()
-                let secondOpened = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value CONTAINS %@", "mailto:test@example.com"),
-                    object: opened,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [secondOpened], timeout: 4), .completed)
+                waitForOpenedURL("mailto:test@example.com", in: opened)
 
                 // Plain text does not offer Open Link.
                 pointerCell(in: terminal, column: 2, row: 3).press(forDuration: Self.longPressDuration)
@@ -1067,12 +1010,12 @@ import XCTest
             var missing: [String] = []
             for chord in chords {
                 app.typeKey(chord.key, modifierFlags: chord.flags)
-                let arrived = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "value CONTAINS %@", chord.sent),
-                    object: log,
-                )
-                if XCTWaiter.wait(for: [arrived], timeout: 6) != .completed {
-                    missing.append("\(chord.flags.rawValue)+\(chord.key)")
+                let name = "\(chord.flags.rawValue)+\(chord.key)"
+                let arrived = waitFor("the chord \(name)", timeout: 6, failing: false, read: { log.value as? String }) {
+                    $0.contains(chord.sent)
+                }
+                if arrived == nil {
+                    missing.append(name)
                 }
             }
             capture("hardware-control-chords")
@@ -1084,18 +1027,8 @@ import XCTest
 
             capture("01-launch")
             typeTerminalText("uname\n", in: terminal)
-            let output = app.descendants(matching: .any)["terminal.output"].firstMatch
-            XCTAssertTrue(output.waitForExistence(timeout: 4))
             let expectedReturnOutput = "Darwin ghostty-sandbox host-managed"
-            let outputExpectation = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value CONTAINS %@", expectedReturnOutput),
-                object: output,
-            )
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [outputExpectation], timeout: 4),
-                .completed,
-            )
-            let viewport = try XCTUnwrap(output.value as? String)
+            let viewport = try XCTUnwrap(waitForViewport("uname output") { $0.contains(expectedReturnOutput) })
             XCTAssertEqual(viewport.nonOverlappingCount(of: expectedReturnOutput), 1)
             capture("02-single-line-input")
 
@@ -1286,15 +1219,19 @@ import XCTest
             }
 
             private func waitForKeyboardFocus(
+                _ focused: Bool = true,
                 in element: XCUIElement,
                 timeout: TimeInterval,
             ) -> Bool {
-                let predicate = NSPredicate(format: "hasKeyboardFocus == true")
-                if predicate.evaluate(with: element) {
-                    return true
-                }
-                let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-                return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+                waitFor(
+                    "hasKeyboardFocus == \(focused)", timeout: timeout, failing: false,
+                    read: { element.value(forKey: "hasKeyboardFocus") as? Bool },
+                    until: { $0 == focused },
+                ) != nil
+            }
+
+            private func waitForOpenedURL(_ url: String, in opened: XCUIElement) {
+                waitFor("\(url) opened", timeout: 4, read: { opened.value as? String }) { $0.contains(url) }
             }
         #endif
 
@@ -1343,10 +1280,9 @@ import XCTest
             /// while it is not. That typing can replace the pasteboard, so call
             /// this before a copy, never between a copy and its paste.
             private func requireSoftwareKeyboard(in terminal: XCUIElement) {
-                let hittable = NSPredicate(format: "isHittable == true")
+                let key = app.keys["c"]
                 for attempt in 0 ..< 3 {
-                    let shown = XCTNSPredicateExpectation(predicate: hittable, object: app.keys["c"])
-                    if XCTWaiter.wait(for: [shown], timeout: 4) == .completed {
+                    if waitFor("software keys", timeout: 4, failing: false, read: { key.isHittable }, until: { $0 }) != nil {
                         return
                     }
                     guard attempt < 2 else { break }
@@ -1372,10 +1308,8 @@ import XCTest
             private func dismissTerminalKeyboard(in element: XCUIElement) {
                 // Hardware input can retain focus while the software keyboard is hidden.
                 guard app.keys["q"].exists, app.keys["q"].isHittable else { return }
-                let unfocused = NSPredicate(format: "hasKeyboardFocus == false")
                 tapTerminal(in: element)
-                let hidden = XCTNSPredicateExpectation(predicate: unfocused, object: element)
-                XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 4), .completed)
+                XCTAssertTrue(waitForKeyboardFocus(false, in: element, timeout: 4))
             }
         #endif
 
@@ -1482,10 +1416,9 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 let scroll = app.staticTexts["terminal.scroll"]
                 XCTAssertTrue(scroll.waitForExistence(timeout: 4))
-                let rested = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "label == 'Terminal Scroll Rested'"), object: scroll,
-                )
-                XCTAssertEqual(XCTWaiter.wait(for: [rested], timeout: 10), .completed, "never rested 3.25 rows back")
+                waitFor("the viewport rested 3.25 rows back", timeout: 10, read: { scroll.label }) {
+                    $0 == "Terminal Scroll Rested"
+                }
                 let hidden = 0.75
                 let lines = viewportText().components(separatedBy: "\n")
                 let index = try XCTUnwrap(lines.indices.dropFirst(3).first { lines[$0].hasPrefix("history-") })
@@ -1655,23 +1588,13 @@ import XCTest
         }
 
         private func copiedSelectionText(in element: XCUIElement, timeout: TimeInterval) -> String? {
-            let deadline = Date().addingTimeInterval(timeout)
-            repeat {
-                if let string = copiedSelectionTextSnapshot(in: element, timeout: 0.25), !string.isEmpty {
-                    return string
-                }
-                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-            } while Date() < deadline
-            return nil
-        }
-
-        private func copiedSelectionTextSnapshot(in element: XCUIElement, timeout: TimeInterval) -> String? {
-            #if !targetEnvironment(macCatalyst)
-                return element.value as? String
-            #else
-                _ = timeout
-                return UIPasteboard.general.string
-            #endif
+            waitFor("a copied selection", timeout: timeout, failing: false, read: {
+                #if targetEnvironment(macCatalyst)
+                    UIPasteboard.general.string
+                #else
+                    element.value as? String
+                #endif
+            }, until: { !$0.isEmpty })
         }
 
         private func log(_ name: String, _ value: String) {

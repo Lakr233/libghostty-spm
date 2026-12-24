@@ -171,6 +171,12 @@ for p in sorted((ROOT / "Example").rglob("*.swift")):
         if re.search(r'backend:\s*\.exec\b', code):
             fail(f"{rel}:{idx}: Example apps must use .inMemory backend, never .exec")
 
+for p in sorted((ROOT / "Example").glob("*UITest*/**/*.swift")):
+    code = "\n".join(line.split("//", 1)[0] for line in p.read_text().splitlines())
+    for m in re.finditer(r'\bXCTNSPredicateExpectation\b|\bexpectation\(\s*for:', code):
+        line = code.count("\n", 0, m.start()) + 1
+        fail(f"{p.relative_to(ROOT)}:{line}: use waitFor(_:timeout:read:until:); a predicate expectation drops the query its deadline interrupts")
+
 mac_ui_tests = ROOT / "Example/GhosttyTerminalAppUITests"
 if mac_ui_tests.exists():
     for p in sorted(mac_ui_tests.rglob("*.swift")):
