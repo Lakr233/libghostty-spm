@@ -141,6 +141,10 @@ for inline in 0 1; do
     run_tests "inline-$inline" "$inline" "${SKIP[@]}"
 done
 for test in "${HARDWARE_KEY_TESTS[@]}"; do
+    # This one skips itself off the iPad: not worth a boot to hear it.
+    if [ "$LABEL" != iPad ] && [ "$test" = testInlineSelectionSwitchesBetweenTouchPointerAndKeyboard ]; then
+        continue
+    fi
     boot_fresh
     run_tests "$test" 1 "-only-testing:$TEST_CLASS/$test"
 done

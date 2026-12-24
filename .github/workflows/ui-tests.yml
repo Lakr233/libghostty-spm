@@ -16,7 +16,9 @@ jobs:
   ios-simulator:
     name: ${{ matrix.label }} Simulator UI Tests
     runs-on: macos-26
-    timeout-minutes: 60
+    # About 1.5 times the slowest run (iPad, just under an hour). A hung test
+    # is cut off by the script's per-test allowance, long before this.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
