@@ -121,7 +121,10 @@
         }
 
         func setupTouchScrollInput() {
-            let gesture = UIPanGestureRecognizer(target: self, action: #selector(handleTouchScrollGesture(_:)))
+            let gesture = TerminalTouchPanGestureRecognizer(
+                target: self,
+                action: #selector(handleTouchScrollGesture(_:)),
+            )
             gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             gesture.maximumNumberOfTouches = 1
             gesture.delegate = self
