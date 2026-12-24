@@ -12,6 +12,7 @@
 		50ED30082F705AA200E2694B /* GhosttyTheme in Frameworks */ = {isa = PBXBuildFile; productRef = 50ED30072F705AA200E2694B /* GhosttyTheme */; };
 		50ED300A2F705AA500E2694B /* GhosttyKit in Frameworks */ = {isa = PBXBuildFile; productRef = 50ED30092F705AA500E2694B /* GhosttyKit */; };
 		C68A2AF14262AE7C3DC4060C /* MobileGhosttyAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C547059BAF1C9DCAFE7FE2 /* MobileGhosttyAppUITests.swift */; };
+		3950F65F6180D0BC73798418 /* XCTestCase+WaitFor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ACD2E8516688E468DCD4009 /* XCTestCase+WaitFor.swift */; };
 		DEEBCD95DB66BBCD9096631A /* LookInsideServer in Frameworks */ = {isa = PBXBuildFile; productRef = E7CBBDEE39E9517F84BA2E3C /* LookInsideServer */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +29,7 @@
 /* Begin PBXFileReference section */
 		500702F12F6515250016FBBB /* MobileGhosttyApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MobileGhosttyApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		68C547059BAF1C9DCAFE7FE2 /* MobileGhosttyAppUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MobileGhosttyAppUITests.swift; path = MobileGhosttyAppUITests/MobileGhosttyAppUITests.swift; sourceTree = "<group>"; };
+		8ACD2E8516688E468DCD4009 /* XCTestCase+WaitFor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "XCTestCase+WaitFor.swift"; path = "UITestSupport/XCTestCase+WaitFor.swift"; sourceTree = "<group>"; };
 		737546577A3EEF5D79D5E96D /* MobileGhosttyAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MobileGhosttyAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -93,6 +95,7 @@
 			isa = PBXGroup;
 			children = (
 				68C547059BAF1C9DCAFE7FE2 /* MobileGhosttyAppUITests.swift */,
+				8ACD2E8516688E468DCD4009 /* XCTestCase+WaitFor.swift */,
 			);
 			name = MobileGhosttyAppUITests;
 			sourceTree = "<group>";
@@ -244,6 +247,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C68A2AF14262AE7C3DC4060C /* MobileGhosttyAppUITests.swift in Sources */,
+				3950F65F6180D0BC73798418 /* XCTestCase+WaitFor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

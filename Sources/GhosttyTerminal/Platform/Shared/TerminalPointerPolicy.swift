@@ -17,6 +17,26 @@ enum TerminalPointerPolicy {
         return GHOSTTY_MOUSE_LEFT
     }
 
+    /// The modifiers a tap or a click takes as held after a hardware key
+    /// (HID usage). UIKit's event for a modifier's release still carries that
+    /// modifier's flag. Caps Lock's flag is the lock, not the key, and stays.
+    /// Left and right are not told apart: with both down, letting go of one
+    /// drops the modifier until the next key.
+    static func heldModifiers(
+        _ flags: TerminalInputModifiers,
+        afterKey usage: UInt16,
+        isRelease: Bool,
+    ) -> TerminalInputModifiers {
+        guard isRelease else { return flags }
+        return switch usage {
+        case 0xE0, 0xE4: flags.subtracting(.ctrl)
+        case 0xE1, 0xE5: flags.subtracting(.shift)
+        case 0xE2, 0xE6: flags.subtracting(.alt)
+        case 0xE3, 0xE7: flags.subtracting(.super_)
+        default: flags
+        }
+    }
+
     static func shouldPresentHostSecondaryMenu(mouseCaptured: Bool) -> Bool {
         !mouseCaptured
     }

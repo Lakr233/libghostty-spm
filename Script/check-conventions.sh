@@ -171,6 +171,33 @@ for p in sorted((ROOT / "Example").rglob("*.swift")):
         if re.search(r'backend:\s*\.exec\b', code):
             fail(f"{rel}:{idx}: Example apps must use .inMemory backend, never .exec")
 
+for p in sorted((ROOT / "Example").glob("*UITest*/**/*.swift")):
+    code = "\n".join(line.split("//", 1)[0] for line in p.read_text().splitlines())
+    for m in re.finditer(r'\bXCTNSPredicateExpectation\b|\bexpectation\(\s*for:', code):
+        line = code.count("\n", 0, m.start()) + 1
+        fail(f"{p.relative_to(ROOT)}:{line}: use waitFor(_:timeout:read:until:); a predicate expectation drops the query its deadline interrupts")
+    for line, text in enumerate(code.splitlines(), 1):
+        if ".snapshot()" in text and '"terminal.focus"' not in text:
+            fail(f"{p.relative_to(ROOT)}:{line}: read value, not snapshot(), which cuts a value off after 512 characters")
+
+def blank(m):
+    return re.sub(r'[^\n]', ' ', m.group(0))
+
+mobile_ui_tests = ROOT / "Example/MobileGhosttyAppUITests/MobileGhosttyAppUITests.swift"
+if mobile_ui_tests.exists():
+    code = "\n".join(line.split("//", 1)[0] for line in mobile_ui_tests.read_text().splitlines())
+    # Mac Catalyst has no SpringBoard to wait for.
+    code = re.sub(r'#if targetEnvironment\(macCatalyst\)(?:(?!#if|#else|#endif).|#if(?:(?!#endif).)*#endif)*', blank, code, flags=re.DOTALL)
+    for m in list(re.finditer(r'\bmakeDrag\s*\{', code)):
+        end, depth = m.end(), 1
+        while depth and end < len(code):
+            depth += {"{": 1, "}": -1}.get(code[end], 0)
+            end += 1
+        code = code[:m.start()] + re.sub(r'[^\n]', ' ', code[m.start():end]) + code[end:]
+    for m in re.finditer(r'\bthenDragTo:|\.(?:swipe(?:Up|Down|Left|Right)|pinch|rotate)\(', code):
+        line = code.count("\n", 0, m.start()) + 1
+        fail(f"{mobile_ui_tests.relative_to(ROOT)}:{line}: make drags and pinches in makeDrag {{ }}, which waits for SpringBoard")
+
 mac_ui_tests = ROOT / "Example/GhosttyTerminalAppUITests"
 if mac_ui_tests.exists():
     for p in sorted(mac_ui_tests.rglob("*.swift")):
@@ -185,7 +212,7 @@ if mac_ui_tests.exists():
 sim_script = (ROOT / "Script/test-ui-simulator.sh").read_text()
 hw_block = re.search(r'HARDWARE_KEY_TESTS=\((.*?)\)', sim_script, flags=re.DOTALL)
 hw_tests = set(re.findall(r'\b(test[A-Za-z0-9_]+)\b', hw_block.group(1))) if hw_block else set()
-hw_tests.add("testTerminalUserOperations")  # runs last alphabetically after software-keyboard tests
+hw_tests.add("testTerminalUserOperations")  # its Cmd+- comes after every test that taps the software keys
 mob_ui_test = ROOT / "Example/MobileGhosttyAppUITests/MobileGhosttyAppUITests.swift"
 if mob_ui_test.exists():
     lines = mob_ui_test.read_text().splitlines()

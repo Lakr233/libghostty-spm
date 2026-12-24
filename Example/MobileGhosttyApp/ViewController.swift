@@ -168,6 +168,7 @@ final class ViewController: UIViewController {
                 openedURLAccessibility = openedURL
                 openedURL.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(openedURL)
+                view.addSubview(TerminalFocusAccessibilityView(terminalView: terminalView))
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-scroll-anywhere") {
                     terminalView.configuration.scrollBehavior = .restsAnywhere
                 }
@@ -302,24 +303,37 @@ final class ViewController: UIViewController {
         /// for half a second, and says so in the scroll element's label:
         /// what a finger does, to the point, where a synthesized drag lands
         /// anywhere within half a row.
+        ///
+        /// A viewport that changes its rows loses the part of a row it was
+        /// scrolled by, and the input accessory bar can still be on its way
+        /// to its place by then. So the terminal must have kept its size for
+        /// that half second as well, and a change after it takes the label
+        /// back and rests the viewport again.
         private func restScrollOnceHistoryIsOut(rows: Double) {
             Task { @MainActor [weak self] in
-                var outSince: Date?
+                var historyIsOut = false
+                var steady: (size: CGSize, since: Date)?
+                var rested = false
                 while true {
                     try? await Task.sleep(for: .milliseconds(100))
                     guard let self else { return }
-                    guard shellSession.terminalSession.readViewportText()?
-                        .contains("history-044 left middle right") == true,
-                        let cell = gridAccessibility?.cellSize?.height,
-                        let driver = terminalView.subviews.lazy.compactMap({ $0 as? UIScrollView }).first
+                    historyIsOut = historyIsOut || shellSession.terminalSession.readViewportText()?
+                        .contains("history-044 left middle right") == true
+                    guard historyIsOut,
+                          let cell = gridAccessibility?.cellSize?.height,
+                          let driver = terminalView.subviews.lazy.compactMap({ $0 as? UIScrollView }).first
                     else { continue }
-                    let since = outSince ?? Date()
-                    outSince = since
-                    guard Date().timeIntervalSince(since) >= 0.5 else { continue }
+                    guard let since = steady?.since, steady?.size == terminalView.bounds.size else {
+                        steady = (terminalView.bounds.size, Date())
+                        rested = false
+                        scrollAccessibility?.accessibilityLabel = "Terminal Scroll"
+                        continue
+                    }
+                    guard !rested, Date().timeIntervalSince(since) >= 0.5 else { continue }
                     let bottom = driver.contentSize.height - driver.bounds.height
                     driver.contentOffset.y = bottom - rows * cell
+                    rested = true
                     scrollAccessibility?.accessibilityLabel = "Terminal Scroll Rested"
-                    return
                 }
             }
         }

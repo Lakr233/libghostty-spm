@@ -115,25 +115,18 @@
                 momentumScroll.panIsActive = true
                 momentumScroll.settleToken += 1
                 core.scrollSettler.hold()
+                scrollTouchTravel(of: gesture, at: .began)
 
             case .changed:
                 guard pointer.session.reported == nil else { return }
-                let translation = gesture.translation(in: self)
-                gesture.setTranslation(.zero, in: self)
-                TerminalDebugLog.log(
-                    .input,
-                    "touch scroll changed translation=\(String(format: "%.2f", translation.x))x\(String(format: "%.2f", translation.y))",
-                )
-                if usesInlineTextSelection, !momentumScroll.scrollsLocally {
-                    sendPointerPosition(at: gesture.location(in: self))
-                }
-                core.scrollSettler.hold()
-                scrollTouchContent(by: translation, momentum: .none)
+                scrollTouchTravel(of: gesture, at: .changed)
 
             case .ended:
                 momentumScroll.panIsActive = false
                 guard pointer.session.reported == nil else { return }
+                // Read first: setting the translation is documented to reset it.
                 let velocity = gesture.velocity(in: self)
+                scrollTouchTravel(of: gesture, at: .ended)
                 TerminalDebugLog.log(
                     .input,
                     "touch scroll ended velocity=\(String(format: "%.2f", velocity.x))x\(String(format: "%.2f", velocity.y))",
@@ -160,6 +153,20 @@
             default:
                 break
             }
+        }
+
+        private func scrollTouchTravel(of gesture: UIPanGestureRecognizer, at report: TerminalTouchPanTravel.Report) {
+            guard let travel = TerminalTouchPanTravel.taken(gesture.translation(in: self), at: report) else { return }
+            gesture.setTranslation(.zero, in: self)
+            TerminalDebugLog.log(
+                .input,
+                "touch scroll \(report) translation=\(String(format: "%.2f", travel.x))x\(String(format: "%.2f", travel.y))",
+            )
+            if usesInlineTextSelection, !momentumScroll.scrollsLocally {
+                sendPointerPosition(at: gesture.location(in: self))
+            }
+            core.scrollSettler.hold()
+            scrollTouchContent(by: travel, momentum: .none)
         }
 
         func scrollTouchContent(by delta: CGPoint, momentum: TerminalScrollModifiers.Momentum) {

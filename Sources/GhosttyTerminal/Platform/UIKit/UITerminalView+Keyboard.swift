@@ -24,7 +24,7 @@
         static let inputMethodClaimWindow: TimeInterval = 0.25
         var pressesLoanedToInputMethod: Set<UIPress> = []
         var pressesForwardedToInputMethod: Set<UIPress> = []
-        var heldModifierFlags: UIKeyModifierFlags = []
+        var heldModifiers: TerminalInputModifiers = []
         var keyRepeat: KeyRepeat?
 
         struct KeyRepeat {
@@ -125,6 +125,7 @@
 
         override open func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             hardwareKeyboard.keyHandled = false
+            setHeldModifiers([])
             if presses.contains(where: { $0 === hardwareKeyboard.keyRepeat?.press }) {
                 stopKeyRepeat()
             }
@@ -157,7 +158,7 @@
 
         @discardableResult
         func handleKeyPress(_ key: UIKey, action: ghostty_input_action_e) -> Bool {
-            notePointerModifierFlags(key.modifierFlags)
+            notePointerModifiers(for: key, action: action)
             guard surface != nil else {
                 TerminalDebugLog.log(.input, "uikit key ignored: missing surface")
                 return false
@@ -285,10 +286,18 @@
         }
 
         /// Pointer-only. Does not change key routing.
-        func notePointerModifierFlags(_ flags: UIKeyModifierFlags) {
-            let relevant = flags.intersection([.shift, .control, .alternate, .command, .alphaShift])
-            guard hardwareKeyboard.heldModifierFlags != relevant else { return }
-            hardwareKeyboard.heldModifierFlags = relevant
+        private func notePointerModifiers(for key: UIKey, action: ghostty_input_action_e) {
+            let flags = key.modifierFlags.intersection([.shift, .control, .alternate, .command, .alphaShift])
+            setHeldModifiers(TerminalPointerPolicy.heldModifiers(
+                TerminalInputModifiers(from: flags),
+                afterKey: UInt16(key.keyCode.rawValue),
+                isRelease: action == GHOSTTY_ACTION_RELEASE,
+            ))
+        }
+
+        private func setHeldModifiers(_ modifiers: TerminalInputModifiers) {
+            guard hardwareKeyboard.heldModifiers != modifiers else { return }
+            hardwareKeyboard.heldModifiers = modifiers
             refreshPointerPositionForModifierChange()
         }
 

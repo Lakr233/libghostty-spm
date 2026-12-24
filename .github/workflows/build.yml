@@ -110,6 +110,10 @@ jobs:
             "${{ matrix.target }}" \
             "$PWD/build/out"
 
+      - name: Test Environment Changes
+        if: matrix.target == 'aarch64-macos'
+        run: ./Script/test-environ.sh "$PWD/build/out/lib/libghostty.a" "$PWD/build/out/include/libghostty"
+
       - name: Pack Artifact
         run: tar -czf "target--${{ matrix.variant }}--${{ matrix.target }}.tar.gz" -C ./build/out .
 

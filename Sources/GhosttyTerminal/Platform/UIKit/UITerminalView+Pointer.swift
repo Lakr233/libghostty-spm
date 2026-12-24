@@ -168,7 +168,7 @@
                 if let live = gameControllerPointerMods() { return live }
             #endif
             #if targetEnvironment(macCatalyst)
-                if hardwareKeyboard.heldModifierFlags.isEmpty, let flags = CGEvent(source: nil)?.flags {
+                if hardwareKeyboard.heldModifiers.isEmpty, let flags = CGEvent(source: nil)?.flags {
                     var mods = TerminalInputModifiers()
                     for (mask, mod): (CGEventFlags, TerminalInputModifiers) in [
                         (.maskCommand, .super_), (.maskControl, .ctrl), (.maskShift, .shift), (.maskAlternate, .alt),
@@ -178,7 +178,7 @@
                     return mods.ghosttyMods
                 }
             #endif
-            return TerminalInputModifiers(from: hardwareKeyboard.heldModifierFlags).ghosttyMods
+            return hardwareKeyboard.heldModifiers.ghosttyMods
         }
 
         #if !targetEnvironment(macCatalyst) && canImport(GameController)
