@@ -384,7 +384,10 @@ import XCTest
             #if targetEnvironment(macCatalyst)
                 terminal.scroll(byDeltaX: 0, deltaY: 300)
             #else
-                makeDrag { terminal.swipeDown(velocity: .fast) }
+                dragFinger(
+                    from: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)),
+                    to: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)),
+                )
             #endif
         }
 
@@ -751,10 +754,10 @@ import XCTest
                 XCTAssertTrue(app.menuItems["Paste"].exists)
                 capture("inline-selection-word")
                 let endHandle = pointerCell(in: terminal, column: "inline-selection".count, fraction: 0)
-                // Finish beyond the wide glyph so event interpolation cannot
-                // leave the handle just before its final cell.
-                let extended = pointerCell(in: terminal, column: "inline-selection".count + 8)
-                makeDrag { endHandle.press(forDuration: 0.1, thenDragTo: extended) }
+                // Finish well beyond the wide glyph: the handle does not
+                // follow the finger until iOS lets the touch through.
+                let extended = pointerCell(in: terminal, column: "inline-selection".count + 16)
+                dragFinger(from: endHandle, to: extended, thenHoldForDuration: 0)
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 capture("inline-selection-drag")
                 app.menuItems["Copy"].tap()
@@ -1346,7 +1349,7 @@ import XCTest
             /// `TerminalSurfaceOptions.scrollBehavior`, under a finger. A
             /// drag is held at its end, so nothing decelerates.
             func testFingerScrollSettlesOnARowByDefault() throws {
-                let rows = try scrolledRows(launching: [], dragging: [2.5])
+                let rows = try scrolledRows(launching: [], dragging: [5.5])
                 XCTAssertGreaterThan(rows, 0.5)
                 XCTAssertEqual(rows, rows.rounded(), accuracy: 0.05, "rested between rows")
                 capture("scroll-settles-on-row")
@@ -1360,7 +1363,7 @@ import XCTest
                 // enough to glide, so more are made until one rests there. A
                 // viewport that settles never does, and fails the premise.
                 let rows = try scrolledRows(
-                    launching: ["--ui-testing-scroll-anywhere"], dragging: [2.5, nil],
+                    launching: ["--ui-testing-scroll-anywhere"], dragging: [5.5, nil],
                     until: { (0.2 ... 0.8).contains($0 - $0.rounded(.down)) },
                 )
                 let part = rows - rows.rounded(.down)
@@ -1387,8 +1390,7 @@ import XCTest
                     .split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
                 let cell = try XCTUnwrap(numbers.count == 3 ? numbers[1] : nil)
                 let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-                let end = start.withOffset(CGVector(dx: 0, dy: 2.5 * cell))
-                makeDrag { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6) }
+                dragFinger(from: start, to: start.withOffset(CGVector(dx: 0, dy: 5.5 * cell)))
                 let after = try XCTUnwrap(waitForViewport("the viewport moved into the scrollback") {
                     $0.components(separatedBy: "\n").firstIndex(of: before[0]).map { $0 > 0 } ?? false
                 }).components(separatedBy: "\n")
@@ -1500,10 +1502,9 @@ import XCTest
                 while !drags.isEmpty {
                     let drag = drags.removeFirst()
                     let gone = (bottom - (try scrollOffset())) / cell
-                    let wanted = drag ?? (1.5 - (gone - gone.rounded(.down)) + lost)
+                    let wanted = drag ?? (4.5 - (gone - gone.rounded(.down)) + lost)
                     let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-                    let end = start.withOffset(CGVector(dx: 0, dy: wanted * cell))
-                    makeDrag { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6) }
+                    dragFinger(from: start, to: start.withOffset(CGVector(dx: 0, dy: wanted * cell)))
                     let rested = (bottom - (try restingScrollOffset())) / cell
                     // A glide is no measure of what a held drag falls short.
                     if abs(rested - gone - wanted) < 1 {
@@ -1539,23 +1540,46 @@ import XCTest
         // MARK: - Drags
 
         /// Makes a synthesized drag or pinch once SpringBoard answers. iOS holds an app's gestures until SpringBoard says that a touch
-        /// is not the system's, and a drag that is over by then never reaches the terminal.
+        /// is not the system's, for 0.75 s at most, and a drag that is over by then never reaches the terminal.
         ///
         /// Mac Catalyst has no SpringBoard, and drags at once.
         private func makeDrag(_ gesture: () -> Void) {
             #if targetEnvironment(macCatalyst)
                 gesture()
             #else
-                requireSpringBoard()
+                let wait = requireSpringBoard()
                 let start = Date()
                 gesture()
-                dragTimes.append((start, Date()))
+                drags.append((wait, start, Date()))
             #endif
         }
 
         #if !targetEnvironment(macCatalyst)
-            /// An answer this quick says that SpringBoard is running. A slower one is asked for again.
-            private static let springBoardPromptAnswer: TimeInterval = 5
+            /// How long a dragged finger keeps moving: more than half of its travel then comes after the 0.75 s of
+            /// `makeDrag(_:)`. What comes before is lost when iOS holds the touch that long.
+            private static let dragDuration: TimeInterval = 1.8
+
+            /// Drags a finger slowly, for a test that asks where the drag took something. It moves at once, and has to go
+            /// 10 points in 0.7 s, or it is a long press: no drag shorter than 40 points.
+            private func dragFinger(
+                from start: XCUICoordinate, to end: XCUICoordinate, thenHoldForDuration hold: TimeInterval = 0.6,
+            ) {
+                let distance = hypot(end.screenPoint.x - start.screenPoint.x, end.screenPoint.y - start.screenPoint.y)
+                makeDrag {
+                    start.press(
+                        forDuration: 0.05, thenDragTo: end,
+                        withVelocity: XCUIGestureVelocity(rawValue: distance / Self.dragDuration), thenHoldForDuration: hold,
+                    )
+                }
+            }
+
+            /// An answer this quick says that SpringBoard is running; it takes 5 to 16 ms. A slower one is asked for again.
+            private static let springBoardPromptAnswer: TimeInterval = 1
+
+            /// How long a SpringBoard that was slow has to answer promptly before a drag. On CI one answered after 17.4 s and
+            /// then in 7 ms, and the drag made right after was lost. Prompt answers are no proof that it lets a touch through
+            /// again: on a simulator the first drag 24 s later was still held for 0.75 s. `dragDuration` is for that.
+            private static let springBoardRecovery: TimeInterval = 2
 
             /// No question goes out later than this into a test. XCTest tries one without an answer three times, 30 s each,
             /// and takes a spindump: 105 s, which has to end within the 300 s of `Script/test-ui-simulator.sh`.
@@ -1564,7 +1588,7 @@ import XCTest
             /// How XCTest words a question it gave up.
             private static let queryTimeout = "Timed out while evaluating UI query"
 
-            private var dragTimes: [(start: Date, end: Date)] = []
+            private var drags: [(wait: TimeInterval, start: Date, end: Date)] = []
             /// Whether the question out now has an answer; nil with none out.
             private var springBoardAnswers: Bool?
 
@@ -1572,28 +1596,37 @@ import XCTest
                 Date().timeIntervalSince(testStart) < Self.springBoardLastQuestion
             }
 
-            private func requireSpringBoard() {
+            /// Returns how long it waited.
+            private func requireSpringBoard() -> TimeInterval {
                 let start = Date()
                 var answered = true
+                var promptSince = start
+                var promptFor: TimeInterval = 0
                 while mayAskSpringBoard {
                     let asked = Date()
                     answered = askSpringBoard()
-                    if answered, Date().timeIntervalSince(asked) < Self.springBoardPromptAnswer {
-                        return
+                    if !answered || Date().timeIntervalSince(asked) >= Self.springBoardPromptAnswer {
+                        promptSince = Date()
+                        promptFor = Self.springBoardRecovery
+                    } else if Date().timeIntervalSince(promptSince) >= promptFor {
+                        break
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.25)
                     }
                 }
+                let wait = Date().timeIntervalSince(start)
                 // One that answers slowly to the end delays the drag and does not lose it.
                 if !answered {
                     let report = String(
-                        format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made",
-                        Date().timeIntervalSince(start),
+                        format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made", wait,
                     )
                     print("drag-failure: \(report)")
-                    dragTimes = []
+                    drags = []
                     // The final screenshot would wait for SpringBoard as well.
                     app = nil
                     XCTFail(report)
                 }
+                return wait
             }
 
             /// Reads SpringBoard's windows, which its main thread has to answer. XCTest records a question it gives up as
@@ -1610,9 +1643,9 @@ import XCTest
                 return springBoardAnswers == true
             }
 
-            /// Says of every failure after a drag when the finger moved and whether SpringBoard answers now, so a stuck
-            /// simulator is not taken for a lost scroll. Printed as well: XCTest has spent 100 s on recording a failure,
-            /// and the time limit can cut it off.
+            /// Says of every failure after a drag when the finger moved, how long SpringBoard had kept it waiting, and
+            /// whether SpringBoard answers now, so a stuck simulator is not taken for a lost scroll. Printed as well: XCTest
+            /// has spent 100 s on recording a failure, and the time limit can cut it off.
             override func record(_ issue: XCTIssue) {
                 if springBoardAnswers != nil {
                     // Anything else that fails while the question is out, a crash of the app say, is a failure.
@@ -1620,13 +1653,16 @@ import XCTest
                     springBoardAnswers = false
                     return
                 }
-                guard !dragTimes.isEmpty else { return super.record(issue) }
+                guard !drags.isEmpty else { return super.record(issue) }
                 let start = Date()
                 let answered = mayAskSpringBoard ? askSpringBoard() : nil
                 let took = String(format: "%.1f s", Date().timeIntervalSince(start))
-                let drags = dragTimes.map { "\(Self.clock.string(from: $0.start)) to \(Self.clock.string(from: $0.end))" }
+                let made = drags.map {
+                    let times = "\(Self.clock.string(from: $0.start)) to \(Self.clock.string(from: $0.end))"
+                    return times + String(format: " after %.1f s of waiting for it", $0.wait)
+                }
                 let state = answered.map { "\($0 ? "answered" : "did not answer") in \(took)" } ?? "not asked, too late in the test"
-                let report = "SpringBoard \(state), at \(Self.clock.string(from: start)); drags: \(drags.joined(separator: ", "))"
+                let report = "SpringBoard \(state), at \(Self.clock.string(from: start)); drags: \(made.joined(separator: ", "))"
                 print("drag-failure: \(issue.compactDescription) [\(report)]")
                 var issue = issue
                 issue.compactDescription += " [\(report)]"
