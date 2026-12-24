@@ -250,8 +250,9 @@ import XCTest
                 } else {
                     low.press(forDuration: 0.01)
                 }
-                waitForKeyboardFocus(in: terminal)
-                XCTAssertTrue(keyboard.waitForExistence(timeout: Self.stepTimeout))
+                // On an iPad a tap can bring up the accessory bar alone, and
+                // `keyboard` exists even then, below the screen.
+                requireSoftwareKeyboard(in: terminal)
                 waitForViewport("the grid as high as before") { $0.components(separatedBy: "\n").count == rows }
                 // The next command's output comes after the resize, so a line
                 // the resize pushed out is gone by then.
@@ -408,7 +409,7 @@ import XCTest
                 requireSoftwareKeyboard(in: terminal)
                 pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
-                let command = app.buttons["Command"]
+                let command = accessoryKey("Command")
                 XCTAssertTrue(command.waitForExistence(timeout: Self.stepTimeout))
                 command.tap()
                 app.keys["c"].tap()
@@ -449,7 +450,7 @@ import XCTest
                     waitForViewport("ordinary software keys committed") {
                         Self.outputLines(of: $0).last?.hasSuffix("% echo x") == true
                     }
-                    app.buttons["Command"].tap()
+                    accessoryKey("Command").tap()
                     app.keys["v"].tap()
                     app.buttons["Return"].tap()
                     waitForOutputLine("xtouch-copy-ready")
@@ -465,7 +466,7 @@ import XCTest
                     point.press(forDuration: Self.longPressDuration)
                     XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                     switch input {
-                    case "arrow": app.buttons["Left Arrow"].tap()
+                    case "arrow": accessoryKey("Left Arrow").tap()
                     case "control": revealNativeMenuItem("Send Control A").tap()
                     default: revealNativeMenuItem("Send Escape").tap()
                     }
@@ -618,12 +619,12 @@ import XCTest
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo tap-keyboard\n", in: terminal)
-                XCTAssertTrue(app.buttons["Control"].exists)
+                XCTAssertTrue(accessoryKey("Control").exists)
                 toggleKeyboard(in: terminal, to: false)
-                XCTAssertFalse(app.buttons["Control"].isHittable)
+                XCTAssertFalse(accessoryKey("Control").isHittable)
                 capture("inline-keyboard-hidden")
                 toggleKeyboard(in: terminal, to: true)
-                XCTAssertTrue(app.buttons["Control"].waitForExistence(timeout: Self.stepTimeout))
+                XCTAssertTrue(accessoryKey("Control").waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(app.menuItems["Select"].exists)
                 capture("inline-keyboard-shown")
             }
@@ -686,7 +687,7 @@ import XCTest
                 waitForKeyboardFocus(in: terminal)
 
                 // Command armed on the accessory bar opens non-web links too, leaving the keyboard alone.
-                let command = app.buttons["Command"]
+                let command = accessoryKey("Command")
                 XCTAssertTrue(command.waitForExistence(timeout: Self.stepTimeout))
                 command.tap()
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
@@ -1743,6 +1744,12 @@ import XCTest
         }
 
         #if !targetEnvironment(macCatalyst)
+            /// A key of the terminal's accessory bar. An iPad's own keyboard
+            /// can have a Tab and a Paste too, outside any scroll view.
+            private func accessoryKey(_ label: String) -> XCUIElement {
+                app.scrollViews.buttons[label]
+            }
+
             private func tapAccessoryButton(
                 _ label: String,
                 in terminal: XCUIElement,
@@ -1750,7 +1757,7 @@ import XCTest
                 screenshotName: String,
             ) {
                 waitForKeyboardFocus(in: terminal)
-                let button = app.buttons[label]
+                let button = accessoryKey(label)
                 XCTAssertTrue(button.waitForExistence(timeout: Self.stepTimeout))
                 button.tap()
                 let log = app.descendants(matching: .any)["terminal.keyLog"].firstMatch
