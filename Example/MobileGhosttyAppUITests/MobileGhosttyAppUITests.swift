@@ -609,7 +609,7 @@ import XCTest
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 let original = try XCTUnwrap(terminalGridSize(in: terminal))
-                terminal.pinch(withScale: 1.4, velocity: 1.0)
+                makeDrag { terminal.pinch(withScale: 1.4, velocity: 1.0) }
                 let zoomed = try XCTUnwrap(waitForGridSize(in: terminal) { $0.columns < original.columns })
                 XCTAssertLessThan(zoomed.columns, original.columns)
                 typeTerminalText("echo after-pinch\n", in: terminal)
@@ -1056,7 +1056,7 @@ import XCTest
             #if targetEnvironment(macCatalyst)
                 app.typeKey("=", modifierFlags: .command)
             #else
-                terminal.pinch(withScale: 1.25, velocity: 1.0)
+                makeDrag { terminal.pinch(withScale: 1.25, velocity: 1.0) }
             #endif
             capture("12-zoom-in")
             // Use the keyboard zoom-out path on iOS because XCTest's second
@@ -1517,7 +1517,7 @@ import XCTest
 
         // MARK: - Drags
 
-        /// Makes a synthesized drag once SpringBoard answers. iOS holds an app's gestures until SpringBoard says that a touch
+        /// Makes a synthesized drag or pinch once SpringBoard answers. iOS holds an app's gestures until SpringBoard says that a touch
         /// is not the system's, and a drag that is over by then never reaches the terminal.
         ///
         /// Mac Catalyst has no SpringBoard, and drags at once.
