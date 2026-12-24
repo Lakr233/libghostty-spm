@@ -1551,6 +1551,9 @@ import XCTest
         /// so (`terminal.touches`), never what the terminal made of it: a terminal that takes a long press for a tap has
         /// to fail the test. A press the app got is not made again, whatever comes of it.
         ///
+        /// The terminal's recognizer goes by when touches arrive, and so does this. Should the library go by the times the
+        /// touches carry (`UITouch.timestamp`), this has to change with it, or it presses again after one that worked.
+        ///
         /// `point` is asked for again with every press, once the keyboard is back where the tap found it.
         private func longPress(
             in terminal: XCUIElement,
