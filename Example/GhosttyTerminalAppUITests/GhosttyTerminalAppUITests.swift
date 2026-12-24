@@ -5,6 +5,10 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemAlertMonitor: NSObjectProtocol?
 
+    /// How long a step may take to show what it asked for. It only decides
+    /// when a failure is called, so there is no reason to cut it fine.
+    private static let stepTimeout: TimeInterval = 15
+
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
@@ -104,9 +108,9 @@ final class GhosttyTerminalAppUITests: XCTestCase {
 
         for cycle in 1 ... 3 {
             app.typeKey("h", modifierFlags: .command)
-            XCTAssertTrue(waitForAppHidden(timeout: 5), "App did not hide, cycle \(cycle)")
+            waitFor("the app hidden, cycle \(cycle)", timeout: Self.stepTimeout, read: { runningApp?.isHidden }) { $0 }
             app.activate()
-            waitFor("the terminal back, cycle \(cycle)", timeout: 5, read: { terminal.isHittable }) { $0 }
+            waitFor("the terminal back, cycle \(cycle)", timeout: Self.stepTimeout, read: { terminal.isHittable }) { $0 }
             capture("unhidden-\(cycle)")
             XCTAssertTrue(Self.outputLines(of: viewportText()).contains("before-hide"))
 
@@ -202,10 +206,9 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     @discardableResult
     private func waitForViewport(
         _ description: String,
-        timeout: TimeInterval = 8,
         until condition: (String) -> Bool,
     ) -> String? {
-        waitFor("viewport: \(description)", timeout: timeout, read: { viewportText() }, until: condition)
+        waitFor("viewport: \(description)", timeout: Self.stepTimeout, read: { viewportText() }, until: condition)
     }
 
     private func waitForOutputLine(_ line: String) {
@@ -235,16 +238,14 @@ final class GhosttyTerminalAppUITests: XCTestCase {
         return nil
     }
 
-    /// Asks AppKit, not XCTest, whether the app is hidden. `isHittable` on a
-    /// hidden app's element hit-tests the screen point under it, which then
-    /// lands on whatever app is behind; with another terminal there, XCTest
-    /// fails resolving the hit (an `XCUIApplication` init assertion) and the
-    /// wait times out although the app hid.
-    private func waitForAppHidden(timeout: TimeInterval) -> Bool {
-        let bundleIdentifier = "wiki.qaq.GhosttyTerminalApp"
-        return waitFor("the app hidden", timeout: timeout, failing: false, read: {
-            NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).contains(where: \.isHidden)
-        }, until: { $0 }) != nil
+    /// The app as AppKit sees it, to ask whether it is hidden or active.
+    /// XCTest's `isHittable` on a hidden app's element hit-tests the screen
+    /// point under it, which then lands on whatever app is behind; with
+    /// another terminal there, XCTest fails resolving the hit (an
+    /// `XCUIApplication` init assertion) and the wait times out although the
+    /// app hid.
+    private var runningApp: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "wiki.qaq.GhosttyTerminalApp").first
     }
 
     private func dragWindowRightEdge(_ window: XCUIElement, by dx: CGFloat) {
@@ -256,19 +257,14 @@ final class GhosttyTerminalAppUITests: XCTestCase {
     }
 
     private func waitForFrameWidth(of window: XCUIElement, _ condition: (CGFloat) -> Bool) {
-        waitFor("the expected window width", timeout: 5, read: { window.frame.width }, until: condition)
+        waitFor("the expected window width", timeout: Self.stepTimeout, read: { window.frame.width }, until: condition)
     }
 
     private func requireTerminalInteractionTarget() throws -> XCUIElement {
         let terminal = app.descendants(matching: .any)["terminal.surface"].firstMatch
-        if terminal.waitForExistence(timeout: 4), terminal.isHittable {
-            return terminal
-        }
-
-        let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 8))
-        XCTAssertTrue(window.isHittable)
-        return window
+        XCTAssertTrue(terminal.waitForExistence(timeout: Self.stepTimeout))
+        waitFor("a terminal to click", timeout: Self.stepTimeout, read: { terminal.isHittable }) { $0 }
+        return terminal
     }
 
     private func clickTerminal(in element: XCUIElement) {
@@ -335,7 +331,7 @@ final class GhosttyTerminalAppUITests: XCTestCase {
 
     private func cellGeometry() -> CellGeometry? {
         let element = app.staticTexts["terminal.grid"]
-        guard element.waitForExistence(timeout: 5) else { return nil }
+        guard element.waitForExistence(timeout: Self.stepTimeout) else { return nil }
         let value = element.value as? String ?? ""
         let numbers = value.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
         guard numbers.count == 3, numbers[0] > 0, numbers[1] > 0 else { return nil }
@@ -364,14 +360,14 @@ final class GhosttyTerminalAppUITests: XCTestCase {
         defer { reinstallSystemAlertMonitorAfterContextMenu() }
         point.rightClick()
         let copy = copyMenuItem()
-        if !copy.waitForExistence(timeout: 3) {
+        if !copy.waitForExistence(timeout: Self.stepTimeout) {
             capture("\(screenshotName)-missing")
             XCTFail("Copy menu item not found after pointer selection right click. Hierarchy: \(app.debugDescription)")
             return
         }
         copy.click()
         capture(screenshotName)
-        let actual = copiedPasteboardText(timeout: 2)
+        let actual = copiedPasteboardText()
         log("pointer-selection-pasteboard", actual ?? "<nil>")
         XCTAssertEqual(actual, expected)
     }
@@ -407,8 +403,8 @@ final class GhosttyTerminalAppUITests: XCTestCase {
         app.menuItems["Copy"].firstMatch
     }
 
-    private func copiedPasteboardText(timeout: TimeInterval) -> String? {
-        waitFor("a copied selection", timeout: timeout, failing: false, read: {
+    private func copiedPasteboardText() -> String? {
+        waitFor("a copied selection", timeout: Self.stepTimeout, failing: false, read: {
             NSPasteboard.general.string(forType: .string)
         }, until: { _ in true })
     }

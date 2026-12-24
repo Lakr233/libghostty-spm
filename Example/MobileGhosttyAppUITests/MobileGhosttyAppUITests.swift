@@ -42,6 +42,11 @@ import XCTest
         /// to take 12 s.
         private static let launchTimeout: TimeInterval = 30
 
+        /// How long a step may take to show what it asked for. The slowest
+        /// one to pass on a hosted runner took 4 s. It only decides when a
+        /// failure is called, so there is no reason to cut it fine.
+        private static let stepTimeout: TimeInterval = 15
+
         /// Pins the app to English so menu titles and key labels match the
         /// strings below on any host language (a Chinese system localizes
         /// UIKit's edit menu and the keyboard's Space and Return keys).
@@ -197,20 +202,18 @@ import XCTest
 
             func testSoftwareKeyboardToggleResizesAndKeepsTerminalUsable() throws {
                 let terminal = try requireTerminalInteractionTarget()
-                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
+                requireSoftwareKeyboard(in: terminal)
                 let keyboard = app.keyboards.firstMatch
-                guard keyboard.waitForExistence(timeout: 3) else {
-                    throw XCTSkip("No software keyboard: the simulator has a hardware keyboard connected")
-                }
+                XCTAssertTrue(keyboard.waitForExistence(timeout: Self.stepTimeout))
                 let shownGrid = try XCTUnwrap(terminalGridSize(in: terminal))
                 let shownHeight = terminal.frame.height
 
                 for cycle in 1 ... 3 {
                     toggleKeyboard(in: terminal, to: false)
-                    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4), "Keyboard stayed up, cycle \(cycle)")
+                    XCTAssertTrue(keyboard.waitForNonExistence(timeout: Self.stepTimeout), "Keyboard stayed up, cycle \(cycle)")
                     XCTAssertGreaterThan(terminal.frame.height, shownHeight, "Terminal did not grow, cycle \(cycle)")
                     toggleKeyboard(in: terminal, to: true)
-                    XCTAssertTrue(keyboard.waitForExistence(timeout: 4), "Keyboard did not return, cycle \(cycle)")
+                    XCTAssertTrue(keyboard.waitForExistence(timeout: Self.stepTimeout), "Keyboard did not return, cycle \(cycle)")
                 }
                 capture("keyboard-toggled")
 
@@ -225,16 +228,15 @@ import XCTest
             /// click must not pin a blank row the resize would trim.
             func testLowTapRaisingKeyboardKeepsScreenContent() throws {
                 let terminal = try requireTerminalInteractionTarget()
-                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
+                requireSoftwareKeyboard(in: terminal)
                 let keyboard = app.keyboards.firstMatch
-                guard keyboard.waitForExistence(timeout: 3) else {
-                    throw XCTSkip("No software keyboard: the simulator has a hardware keyboard connected")
-                }
+                XCTAssertTrue(keyboard.waitForExistence(timeout: Self.stepTimeout))
                 typeTerminalText("clear\necho low-tap-anchor\n", in: terminal)
                 waitForOutputLine("low-tap-anchor")
+                let rows = viewportText().components(separatedBy: "\n").count
 
                 toggleKeyboard(in: terminal, to: false)
-                XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4))
+                XCTAssertTrue(keyboard.waitForNonExistence(timeout: Self.stepTimeout))
                 let low = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
                 if isIPad {
                     low.tap()
@@ -242,10 +244,15 @@ import XCTest
                     low.press(forDuration: 0.01)
                 }
                 waitForKeyboardFocus(in: terminal)
-                XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
-                // Let the keyboard's resize reach the grid before reading it.
-                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-                waitForOutputLine("low-tap-anchor")
+                XCTAssertTrue(keyboard.waitForExistence(timeout: Self.stepTimeout))
+                waitForViewport("the grid as high as before") { $0.components(separatedBy: "\n").count == rows }
+                // The next command's output comes after the resize, so a line
+                // the resize pushed out is gone by then.
+                typeTerminalText("echo low-tap-after\n", in: terminal)
+                let viewport = waitForViewport("output after the low tap") {
+                    Self.outputLines(of: $0).contains("low-tap-after")
+                }
+                XCTAssertTrue(Self.outputLines(of: viewport ?? "").contains("low-tap-anchor"), viewport ?? "")
                 capture("low-tap-keyboard-raised")
             }
         #endif
@@ -274,12 +281,11 @@ import XCTest
         @discardableResult
         private func waitForViewport(
             _ description: String,
-            timeout: TimeInterval = 8,
             until condition: (String) -> Bool,
         ) -> String? {
             let text = waitFor(
                 "viewport: \(description)",
-                timeout: awaitsFirstOutput ? Self.launchTimeout : timeout,
+                timeout: awaitsFirstOutput ? Self.launchTimeout : Self.stepTimeout,
                 read: { try outputElement.snapshot().value as? String },
                 until: condition,
             )
@@ -311,7 +317,7 @@ import XCTest
             in terminal: XCUIElement,
             until condition: (GridSize) -> Bool,
         ) -> GridSize? {
-            waitFor("the expected grid size", timeout: 10, read: {
+            waitFor("the expected grid size", timeout: Self.stepTimeout, read: {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.5))
                 return terminalGridSize(in: terminal)
             }, until: condition)
@@ -335,11 +341,11 @@ import XCTest
                 var isAway = false
                 for _ in 1 ... 2 where !isAway {
                     app.typeKey("h", modifierFlags: .command)
-                    isAway = waitFor("the window hidden", timeout: 5, failing: false, read: { window.isHittable }) { !$0 } != nil
+                    isAway = waitFor("the window hidden", timeout: Self.stepTimeout, failing: false, read: { window.isHittable }) { !$0 } != nil
                 }
                 XCTAssertTrue(isAway, "The app did not hide")
                 app.activate()
-                XCTAssertTrue(window.waitForExistence(timeout: 5))
+                XCTAssertTrue(window.waitForExistence(timeout: Self.stepTimeout))
             #else
                 let before = waitForSettledKeyboard()
                 // One press, and time for it: under load the app was seen to leave
@@ -392,7 +398,7 @@ import XCTest
             }
 
             private func waitForFrameWidth(of window: XCUIElement, _ condition: (CGFloat) -> Bool) {
-                waitFor("the expected window width", timeout: 5, read: { window.frame.width }, until: condition)
+                waitFor("the expected window width", timeout: Self.stepTimeout, read: { window.frame.width }, until: condition)
             }
         #endif
 
@@ -403,13 +409,13 @@ import XCTest
                 waitForOutputLine("touch-copy-ready")
                 requireSoftwareKeyboard(in: terminal)
                 pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 let command = app.buttons["Command"]
-                XCTAssertTrue(command.waitForExistence(timeout: 4))
+                XCTAssertTrue(command.waitForExistence(timeout: Self.stepTimeout))
                 command.tap()
                 app.keys["c"].tap()
-                XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
 
                 // Copy spends the armed modifier; ordinary typing and the
                 // next Command shortcut must still reach the shell afterwards.
@@ -435,10 +441,10 @@ import XCTest
                     // XCTest, which replaces the pasteboard.
                     requireSoftwareKeyboard(in: terminal)
                     pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
-                    XCTAssertTrue(app.menuItems["Send Key"].waitForExistence(timeout: 4))
+                    XCTAssertTrue(app.menuItems["Send Key"].waitForExistence(timeout: Self.stepTimeout))
                     app.menuItems["Send Key"].tap()
-                    XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
-                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                    XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
+                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
 
                     // A public key spends an armed modifier exactly once.
                     tapSoftwareKeys("echo x")
@@ -459,13 +465,13 @@ import XCTest
                 for input in ["arrow", "control", "escape"] {
                     let point = pointerCell(in: terminal, column: 4)
                     point.press(forDuration: Self.longPressDuration)
-                    XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                    XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                     switch input {
                     case "arrow": app.buttons["Left Arrow"].tap()
                     case "control": revealNativeMenuItem("Send Control A").tap()
                     default: revealNativeMenuItem("Send Escape").tap()
                     }
-                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
                     // A range kept behind the dismissed menu would take this
                     // tap instead of the keyboard.
                     let settled = try XCTUnwrap(waitForSettledKeyboard())
@@ -478,11 +484,11 @@ import XCTest
                 typeTerminalText("clear\necho touch-copy-ready\n", in: terminal)
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
-                XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
             }
 
             func testInlineTouchSelectionKeepsKeyboardHidden() throws {
@@ -499,30 +505,30 @@ import XCTest
                         case "triple tap": terminal.tap(withNumberOfTaps: 3, numberOfTouches: 1)
                         default: word.press(forDuration: Self.longPressDuration)
                         }
-                        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                         app.menuItems["Copy"].tap()
-                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
-                        XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 3), "touch-copy-ready")
+                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                        XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                     }
 
                     let blank = pointerCell(in: terminal, column: 24)
                     for action in ["Select", "Select All"] {
                         blank.press(forDuration: Self.longPressDuration)
-                        XCTAssertTrue(app.menuItems[action].waitForExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems[action].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                         app.menuItems[action].tap()
-                        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                         if action == "Select" {
                             app.menuItems["Select All"].tap()
-                            XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                            XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                             XCTAssertFalse(app.keyboards.firstMatch.exists)
                         }
                         app.menuItems["Copy"].tap()
-                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
-                        XCTAssertTrue((copiedSelectionText(in: terminal, timeout: 3) ?? "").contains("touch-copy-ready"))
+                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                        XCTAssertTrue((copiedSelectionText(in: terminal) ?? "").contains("touch-copy-ready"))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                     }
                 }
@@ -533,27 +539,27 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 24).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 app.menuItems["Select"].tap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 capture("inline-select-row-text")
 
                 // Select ends at the text, so its handle can trim within the row.
                 let end = pointerCell(in: terminal, column: 16, fraction: 0)
                 let trimmedEnd = pointerCell(in: terminal, column: 10, fraction: 0)
                 makeDrag { end.press(forDuration: 0.1, thenDragTo: trimmedEnd) }
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 // Grab inside the handle's hit target, away from the screen edge
                 // where XCTest clamps touch coordinates, and move six columns.
                 let start = pointerCell(in: terminal, column: 2, fraction: 0)
                 let trimmedStart = pointerCell(in: terminal, column: 8, fraction: 0)
                 makeDrag { start.press(forDuration: 0.1, thenDragTo: trimmedStart) }
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 capture("inline-select-row-trimmed")
                 app.menuItems["Copy"].tap()
                 // UIKit's pan threshold and XCTest's interpolation can shift the
                 // final cell. Both ends must still trim within the original row.
-                let copied = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 3))
+                let copied = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertTrue("touch-copy-ready".contains(copied))
                 XCTAssertTrue(copied.contains("copy"))
                 XCTAssertFalse(copied.hasPrefix("touch-"))
@@ -569,9 +575,9 @@ import XCTest
                 waitForOutputLine("mixed-input left middle right")
                 let word = pointerCell(in: terminal, column: 4)
                 word.doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).click()
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
 
                 typeTerminalText("clear\necho \(iPadPointerSelectionPrefix)\(expectedPointerSelection)\n", in: terminal)
                 waitForOutputLine("\(iPadPointerSelectionPrefix)\(expectedPointerSelection)")
@@ -582,11 +588,11 @@ import XCTest
                 typeTerminalText("clear\necho touch-copy-ready\n", in: terminal)
                 waitForOutputLine("touch-copy-ready")
                 pointerCell(in: terminal, column: 4).doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
-                let copied = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 3))
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                let copied = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertEqual(copied, "touch-copy-ready")
                 // XCTest's typeText can deliver through the pasteboard and
                 // would replace the copy; hardware keys never touch it.
@@ -619,7 +625,7 @@ import XCTest
                 XCTAssertFalse(app.buttons["Control"].isHittable)
                 capture("inline-keyboard-hidden")
                 toggleKeyboard(in: terminal, to: true)
-                XCTAssertTrue(app.buttons["Control"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.buttons["Control"].waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(app.menuItems["Select"].exists)
                 capture("inline-keyboard-shown")
             }
@@ -629,9 +635,9 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo menu-priority\n", in: terminal)
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
-                XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 toggleKeyboard(in: terminal, to: false)
             }
@@ -647,9 +653,9 @@ import XCTest
                         forDuration: Self.longPressDuration, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1,
                     )
                 }
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
-                let copied = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let copied = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertTrue(copied.contains("alpha"), copied)
                 XCTAssertTrue(copied.contains("beta"), copied)
             }
@@ -660,7 +666,7 @@ import XCTest
                 waitForOutputLine("alpha beta gamma")
                 waitForKeyboardFocus(in: terminal)
                 let opened = app.staticTexts["terminal.openedURL"]
-                XCTAssertTrue(opened.waitForExistence(timeout: 4))
+                XCTAssertTrue(opened.waitForExistence(timeout: Self.stepTimeout))
 
                 func shortTap(_ coordinate: XCUICoordinate) {
                     if isIPad {
@@ -683,7 +689,7 @@ import XCTest
 
                 // Command armed on the accessory bar opens non-web links too, leaving the keyboard alone.
                 let command = app.buttons["Command"]
-                XCTAssertTrue(command.waitForExistence(timeout: 4))
+                XCTAssertTrue(command.waitForExistence(timeout: Self.stepTimeout))
                 command.tap()
                 shortTap(pointerCell(in: terminal, column: 4, row: 2))
                 waitForOpenedURL("mailto:test@example.com", in: opened)
@@ -709,25 +715,25 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("alpha beta gamma")
                 let opened = app.staticTexts["terminal.openedURL"]
-                XCTAssertTrue(opened.waitForExistence(timeout: 4))
+                XCTAssertTrue(opened.waitForExistence(timeout: Self.stepTimeout))
 
                 // Long press on a web link selects it and leads the menu with Open Link.
                 pointerCell(in: terminal, column: 10, row: 0).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Copy"].exists)
                 app.menuItems["Open Link"].tap()
                 waitForOpenedURL("https://example.com/tap", in: opened)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
 
                 // Long press on a non-web OSC 8 link also leads the menu with Open Link.
                 pointerCell(in: terminal, column: 4, row: 2).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Open Link"].tap()
                 waitForOpenedURL("mailto:test@example.com", in: opened)
 
                 // Plain text does not offer Open Link.
                 pointerCell(in: terminal, column: 2, row: 3).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertFalse(app.menuItems["Open Link"].exists)
             }
 
@@ -739,7 +745,7 @@ import XCTest
                 waitForOutputLine("inline-selection 你好")
                 let point = pointerCell(in: terminal, column: 4)
                 point.press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertTrue(app.menuItems["Paste"].exists)
                 capture("inline-selection-word")
@@ -748,22 +754,22 @@ import XCTest
                 // leave the handle just before its final cell.
                 let extended = pointerCell(in: terminal, column: "inline-selection".count + 8)
                 makeDrag { endHandle.press(forDuration: 0.1, thenDragTo: extended) }
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 capture("inline-selection-drag")
                 app.menuItems["Copy"].tap()
-                XCTAssertEqual(copiedSelectionText(in: terminal, timeout: 2), "inline-selection 你好")
+                XCTAssertEqual(copiedSelectionText(in: terminal), "inline-selection 你好")
                 // Select again after Copy clears the selection, then expand and Select All.
                 point.press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 try assertSuppliedSystemMenuIsVisible()
                 XCTAssertTrue(revealNativeMenuItem("Copy").exists)
                 XCTAssertTrue(revealNativeMenuItem("Select All").exists)
                 capture("inline-selection-selected-expanded")
                 revealNativeMenuItem("Select All").tap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 capture("inline-selection-all")
                 app.menuItems["Copy"].tap()
-                XCTAssertTrue((copiedSelectionText(in: terminal, timeout: 2) ?? "").contains("inline-selection 你好"))
+                XCTAssertTrue((copiedSelectionText(in: terminal) ?? "").contains("inline-selection 你好"))
 
                 let output = app.descendants(matching: .any)["terminal.output"].firstMatch
                 let viewport = try XCTUnwrap(output.value as? String)
@@ -773,7 +779,7 @@ import XCTest
                 )
                 // Select from empty space below the prompt, then copy the nearest text row.
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertTrue(app.menuItems["Paste"].exists)
                 capture("inline-selection-menu")
@@ -781,9 +787,9 @@ import XCTest
                 XCTAssertTrue(revealNativeMenuItem("Select").exists)
                 capture("inline-selection-expanded")
                 revealNativeMenuItem("Select").tap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 app.menuItems["Copy"].tap()
-                let copiedLine = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let copiedLine = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertEqual(
                     copiedLine.trimmingCharacters(in: .whitespacesAndNewlines),
                     nearestLine.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -796,21 +802,21 @@ import XCTest
                 typeTerminalText("clear\n", in: terminal)
                 typeTerminalText("echo inline-selection\n", in: terminal)
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(app.menuItems["Paste"].exists)
-                XCTAssertTrue(revealNativeMenuItem("Host Action").waitForExistence(timeout: 4))
+                XCTAssertTrue(revealNativeMenuItem("Host Action").waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(nativeMenuItem("Inspect Selection").exists)
                 XCTAssertFalse(app.staticTexts["Paste"].exists)
                 try assertSuppliedSystemMenuIsVisible()
                 revealNativeMenuItem("Host Action").tap()
                 XCTAssertEqual(terminal.value as? String, "host:none")
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.025)).press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertFalse(app.menuItems["Paste"].exists)
                 // A selection menu can page its trailing host items behind
                 // UIKit's overflow arrow on a narrow phone.
-                XCTAssertTrue(revealNativeMenuItem("Inspect Selection").waitForExistence(timeout: 4))
+                XCTAssertTrue(revealNativeMenuItem("Inspect Selection").waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(nativeMenuItem("Host Action").exists)
                 try assertSuppliedSystemMenuIsVisible()
                 XCTAssertFalse(app.staticTexts["Paste"].exists)
@@ -827,7 +833,7 @@ import XCTest
                 // UIKit can supply an empty or deferred AutoFill menu on simulators.
                 // Concrete actions must survive both host override paths.
                 if count > 0 {
-                    XCTAssertTrue(revealNativeMenuItem("AutoFill").waitForExistence(timeout: 4), app.debugDescription)
+                    XCTAssertTrue(revealNativeMenuItem("AutoFill").waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 } else {
                     let attachment = XCTAttachment(
                         string: "UIKit supplied no concrete AutoFill actions: \(status.label)",
@@ -861,21 +867,21 @@ import XCTest
                 typeTerminalText("clear\n" + String(repeating: "echo alpha beta\n", count: 25), in: terminal)
                 let wordPoint = pointerCell(in: terminal, column: 1)
                 wordPoint.doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
-                let word = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let word = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertFalse(word.contains(" "), word)
                 XCTAssertFalse(word.contains("\n"), word)
                 terminal.tap(withNumberOfTaps: 3, numberOfTouches: 1)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 capture("inline-selection-row")
                 app.menuItems["Copy"].tap()
-                let row = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let row = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertTrue(row.contains("alpha beta"), row)
                 wordPoint.doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
             }
 
@@ -900,7 +906,7 @@ import XCTest
                     let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
                     let end = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: edge))
                     makeDrag { start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2) }
-                    XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                    XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 }
                 let live = try XCTUnwrap(output.value as? String)
                 let liveFirst = try XCTUnwrap(rows(in: live).min())
@@ -908,23 +914,23 @@ import XCTest
                 // Past the top edge: the viewport scrolls into history, and the
                 // copy carries rows from above the live screen.
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 dragSelection(to: 0.003)
                 XCTAssertLessThan(try firstRow(), liveFirst, viewport())
                 capture("inline-scroll-top")
                 app.menuItems["Copy"].tap()
-                let copiedTop = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let copiedTop = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertLessThan(try XCTUnwrap(rows(in: copiedTop).min()), liveFirst, copiedTop)
                 // The selection that scrolled the viewport is gone, so the
                 // viewport is back where the selection began: the live rows.
-                waitForViewport("viewport back at the live rows", timeout: 4) {
+                waitForViewport("viewport back at the live rows") {
                     rows(in: $0).min() == liveFirst
                 }
 
                 // Past the bottom edge: scrolled into history again, the same
                 // selection dragged down scrolls back toward the live rows.
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 dragSelection(to: 0.003)
                 let history = try XCTUnwrap(output.value as? String)
                 let historyFirst = try XCTUnwrap(rows(in: history).min())
@@ -933,7 +939,7 @@ import XCTest
                 XCTAssertGreaterThan(try firstRow(), historyFirst, viewport())
                 capture("inline-scroll-bottom")
                 app.menuItems["Copy"].tap()
-                let copiedBottom = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
+                let copiedBottom = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertGreaterThan(
                     try XCTUnwrap(rows(in: copiedBottom).max()),
                     try XCTUnwrap(rows(in: history).max()),
@@ -958,7 +964,7 @@ import XCTest
             let terminal = try requireTerminalInteractionTarget()
             typeTerminalText("clear\n", in: terminal)
             let log = app.descendants(matching: .any)["terminal.keyLog"].firstMatch
-            XCTAssertTrue(log.waitForExistence(timeout: 4))
+            XCTAssertTrue(log.waitForExistence(timeout: Self.stepTimeout))
 
             // Cocoa binds Ctrl+Shift+A, B, E, F, N, P and V; Ctrl+Shift+Q is
             // a letter it leaves alone.
@@ -998,7 +1004,7 @@ import XCTest
             for chord in chords {
                 app.typeKey(chord.key, modifierFlags: chord.flags)
                 let name = "\(chord.flags.rawValue)+\(chord.key)"
-                let arrived = waitFor("the chord \(name)", timeout: 6, failing: false, read: { log.value as? String }) {
+                let arrived = waitFor("the chord \(name)", timeout: Self.stepTimeout, failing: false, read: { log.value as? String }) {
                     $0.contains(chord.sent)
                 }
                 if arrived == nil {
@@ -1080,9 +1086,9 @@ import XCTest
                     if app.launchArguments.contains("--no-inline-selection") {
                         XCTAssertFalse(app.menuItems["Select"].waitForExistence(timeout: 1))
                     } else {
-                        XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                         tapTerminal(in: terminal)
-                        XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: Self.stepTimeout))
                     }
 
                     dismissTerminalKeyboard(in: terminal)
@@ -1099,7 +1105,7 @@ import XCTest
                     if app.launchArguments.contains("--no-inline-selection") {
                         XCTAssertFalse(app.menuItems["Select"].waitForExistence(timeout: 1))
                     } else {
-                        XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: 4))
+                        XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                     }
                     capture("15-long-press-selection")
                 }
@@ -1107,20 +1113,21 @@ import XCTest
 
             #if !targetEnvironment(macCatalyst)
                 if isIPad {
-                    tapTerminal(in: terminal)
-                    tapAccessoryButton("Tab", screenshotName: "16-accessory-tab")
-                    tapAccessoryButton("Escape", screenshotName: "17-accessory-esc")
-                    tapAccessoryButton("Right Arrow", screenshotName: "18-accessory-right")
+                    // The pointer raised the keyboard again: a tap here would
+                    // send it off, and the accessory bar with it.
+                    tapAccessoryButton("Tab", in: terminal, sends: "keycode=48 ", screenshotName: "19-accessory-tab")
+                    tapAccessoryButton("Escape", in: terminal, sends: "keycode=53 ", screenshotName: "20-accessory-esc")
+                    tapAccessoryButton("Right Arrow", in: terminal, sends: "keycode=124 ", screenshotName: "21-accessory-right")
                 }
             #endif
 
             #if targetEnvironment(macCatalyst)
                 openThemeMenuAndSelectPopularTheme()
-                capture("19-theme-menu-selection")
+                capture("22-theme-menu-selection")
             #else
                 if isIPad {
                     openThemeMenuAndSelectPopularTheme()
-                    capture("19-theme-menu-selection")
+                    capture("22-theme-menu-selection")
                 }
             #endif
         }
@@ -1223,7 +1230,7 @@ import XCTest
             private func waitForKeyboardFocus(
                 _ focused: Bool = true,
                 in element: XCUIElement,
-                timeout: TimeInterval = 15,
+                timeout: TimeInterval = stepTimeout,
                 file: StaticString = #filePath,
                 line: UInt = #line,
             ) {
@@ -1238,7 +1245,7 @@ import XCTest
             }
 
             private func waitForOpenedURL(_ url: String, in opened: XCUIElement) {
-                waitFor("\(url) opened", timeout: 4, read: { opened.value as? String }) { $0.contains(url) }
+                waitFor("\(url) opened", timeout: Self.stepTimeout, read: { opened.value as? String }) { $0.contains(url) }
             }
         #endif
 
@@ -1292,7 +1299,7 @@ import XCTest
                     return
                 }
                 typeTerminalText(" " + XCUIKeyboardKey.delete.rawValue, in: terminal)
-                waitFor("software keys", timeout: 15, read: { key.isHittable }) { $0 }
+                waitFor("software keys", timeout: Self.stepTimeout, read: { key.isHittable }) { $0 }
             }
 
             private func tapSoftwareKeys(_ text: String) {
@@ -1300,7 +1307,7 @@ import XCTest
                     let key = String(character)
                     // iPad's full keyboard labels Space with a literal space.
                     let element = key == " " && app.keys["space"].exists ? app.keys["space"] : app.keys[key]
-                    XCTAssertTrue(element.waitForExistence(timeout: 4))
+                    XCTAssertTrue(element.waitForExistence(timeout: Self.stepTimeout))
                     element.tap()
                 }
             }
@@ -1374,9 +1381,9 @@ import XCTest
             func testInlineDoubleTapRestingAnywhereSelectsTheWordDrawnThere() throws {
                 let word = try restingAnywhereOutputNumber(atRowFraction: 0.5)
                 word.point.doubleTap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
-                let copied = try XCTUnwrap(copiedSelectionText(in: word.terminal, timeout: 2))
+                let copied = try XCTUnwrap(copiedSelectionText(in: word.terminal))
                 XCTAssertTrue(copied.contains(word.digits), "selected \(copied), drawn there: \(word.line)")
             }
 
@@ -1386,9 +1393,9 @@ import XCTest
             func testInlineLongPressRestingAnywhereSelectsTheWordDrawnThere() throws {
                 let word = try restingAnywhereOutputNumber(atRowFraction: 0.85)
                 word.point.press(forDuration: Self.longPressDuration)
-                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
+                XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
-                let copied = try XCTUnwrap(copiedSelectionText(in: word.terminal, timeout: 2))
+                let copied = try XCTUnwrap(copiedSelectionText(in: word.terminal))
                 XCTAssertTrue(copied.contains(word.digits), "selected \(copied), drawn there: \(word.line)")
             }
 
@@ -1408,8 +1415,8 @@ import XCTest
                 ])
                 let terminal = try requireTerminalInteractionTarget()
                 let scroll = app.staticTexts["terminal.scroll"]
-                XCTAssertTrue(scroll.waitForExistence(timeout: 4))
-                waitFor("the viewport rested 3.25 rows back", timeout: 10, read: { scroll.label }) {
+                XCTAssertTrue(scroll.waitForExistence(timeout: Self.stepTimeout))
+                waitFor("the viewport rested 3.25 rows back", timeout: Self.launchTimeout, read: { scroll.label }) {
                     $0 == "Terminal Scroll Rested"
                 }
                 let hidden = 0.75
@@ -1435,7 +1442,7 @@ import XCTest
 
             private func scrollOffset() throws -> Double {
                 let element = app.staticTexts["terminal.scroll"]
-                XCTAssertTrue(element.waitForExistence(timeout: 4))
+                XCTAssertTrue(element.waitForExistence(timeout: Self.stepTimeout))
                 return try XCTUnwrap(Double(element.value as? String ?? ""))
             }
 
@@ -1453,7 +1460,7 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
                 let geometry = app.staticTexts["terminal.grid"]
-                XCTAssertTrue(geometry.waitForExistence(timeout: 4))
+                XCTAssertTrue(geometry.waitForExistence(timeout: Self.stepTimeout))
                 let numbers = (geometry.value as? String ?? "")
                     .split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
                 let cell = try XCTUnwrap(numbers.count == 3 ? numbers[1] : nil)
@@ -1601,7 +1608,7 @@ import XCTest
             fraction: CGFloat = 0.5,
         ) -> XCUICoordinate {
             let geometry = app.staticTexts["terminal.grid"]
-            XCTAssertTrue(geometry.waitForExistence(timeout: 4))
+            XCTAssertTrue(geometry.waitForExistence(timeout: Self.stepTimeout))
             let value = geometry.value as? String ?? ""
             let numbers = value.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
             guard numbers.count == 3 else {
@@ -1641,7 +1648,7 @@ import XCTest
             }
             coordinate.rightClick()
             let copy = copyMenuItem()
-            if !copy.waitForExistence(timeout: 3) {
+            if !copy.waitForExistence(timeout: Self.stepTimeout) {
                 capture("\(screenshotName)-missing")
                 XCTFail(
                     "Copy menu item not found after pointer selection right click. Hierarchy: \(app.debugDescription)",
@@ -1650,7 +1657,7 @@ import XCTest
             }
             capture(screenshotName)
             activateCopyMenuItem(copy)
-            let actual = copiedSelectionText(in: element, timeout: 2)
+            let actual = copiedSelectionText(in: element)
             log("pointer-selection-pasteboard", actual ?? "<nil>")
             XCTAssertEqual(actual, expectedPointerSelection)
         }
@@ -1671,8 +1678,8 @@ import XCTest
             #endif
         }
 
-        private func copiedSelectionText(in element: XCUIElement, timeout: TimeInterval) -> String? {
-            waitFor("a copied selection", timeout: timeout, failing: false, read: {
+        private func copiedSelectionText(in element: XCUIElement) -> String? {
+            waitFor("a copied selection", timeout: Self.stepTimeout, failing: false, read: {
                 #if targetEnvironment(macCatalyst)
                     UIPasteboard.general.string
                 #else
@@ -1698,61 +1705,51 @@ import XCTest
             CGVector(dx: 0.5, dy: 0.55)
         }
 
-        private func tapAccessoryButton(_ label: String, screenshotName: String) {
-            dismissKeyboardOnboardingIfVisible()
-            let button = app.buttons[label]
-            guard button.waitForExistence(timeout: 2), button.isHittable else {
-                capture("\(screenshotName)-not-visible")
-                return
+        #if !targetEnvironment(macCatalyst)
+            private func tapAccessoryButton(
+                _ label: String,
+                in terminal: XCUIElement,
+                sends key: String,
+                screenshotName: String,
+            ) {
+                waitForKeyboardFocus(in: terminal)
+                let button = app.buttons[label]
+                XCTAssertTrue(button.waitForExistence(timeout: Self.stepTimeout))
+                button.tap()
+                let log = app.descendants(matching: .any)["terminal.keyLog"].firstMatch
+                waitFor("\(label) sent to the terminal", timeout: Self.stepTimeout, read: { log.value as? String }) {
+                    $0.components(separatedBy: "\n").last?.contains(key) == true
+                }
+                capture(screenshotName)
             }
-            button.tap()
-            capture(screenshotName)
-        }
-
-        private func dismissKeyboardOnboardingIfVisible() {
-            let continueButton = app.buttons["Continue"].firstMatch
-            guard continueButton.waitForExistence(timeout: 1), continueButton.isHittable else {
-                return
-            }
-            #if targetEnvironment(macCatalyst)
-                continueButton.click()
-            #else
-                continueButton.tap()
-            #endif
-        }
+        #endif
 
         private func openThemeMenuAndSelectPopularTheme() {
+            #if targetEnvironment(macCatalyst)
+                let items = app.menuItems
+            #else
+                let items = app.buttons
+            #endif
             let themeButton = app.buttons["terminal.themeButton"].firstMatch
-            guard themeButton.waitForExistence(timeout: 2), themeButton.isHittable else {
-                capture("theme-button-not-visible")
-                return
-            }
+            XCTAssertTrue(themeButton.waitForExistence(timeout: Self.stepTimeout))
             themeButton.tap()
             capture("theme-menu-open")
-
-            let popular = app.buttons["Popular"].firstMatch
-            if popular.waitForExistence(timeout: 1), popular.isHittable {
-                popular.tap()
-                capture("theme-menu-popular")
-            }
-
-            let dracula = app.buttons["Dracula"].firstMatch
-            if dracula.waitForExistence(timeout: 2), dracula.isHittable {
-                dracula.tap()
-            } else {
-                capture("theme-dracula-not-visible")
-                dismissOpenMenu()
-            }
+            let popular = items["Popular"].firstMatch
+            XCTAssertTrue(popular.waitForExistence(timeout: Self.stepTimeout), menuHierarchy())
+            popular.tap()
+            capture("theme-menu-popular")
+            let dracula = items["Dracula"].firstMatch
+            XCTAssertTrue(dracula.waitForExistence(timeout: Self.stepTimeout), menuHierarchy())
+            dracula.tap()
+            XCTAssertTrue(dracula.waitForNonExistence(timeout: Self.stepTimeout), menuHierarchy())
         }
 
-        private func dismissOpenMenu() {
-            #if targetEnvironment(macCatalyst)
-                app.typeKey(.escape, modifierFlags: [])
-            #else
-                let window = app.windows.firstMatch
-                guard window.exists else { return }
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
-            #endif
+        /// The menus and buttons on screen, for a failure to say what a menu
+        /// looks like to XCTest: that differs between iOS and the Mac.
+        private func menuHierarchy() -> String {
+            app.debugDescription.components(separatedBy: "\n")
+                .filter { $0.contains("Menu") || $0.contains("Button") || $0.contains("Popover") }
+                .joined(separator: "\n")
         }
 
         private func capture(_ name: String) {
