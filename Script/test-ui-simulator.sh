@@ -149,9 +149,13 @@ save_simulator_log() {
     local bundle="$1" file="$2" process predicate= raw part windows
     local deadline=$((SECONDS + 120)) count start end names
     for process in MobileGhosttyApp MobileGhosttyAppUITests-Runner SpringBoard \
-        runningboardd testmanagerd launchservicesd installd; do
+        backboardd runningboardd testmanagerd launchservicesd installd; do
         predicate="$predicate${predicate:+ OR }process == \"$process\""
     done
+    # Nine tenths of a stretch, and it pushed the failure out: XCTest's own
+    # notes in the app, one per accessibility read. testmanagerd's stay, they
+    # say when a touch was synthesized.
+    predicate="($predicate) AND NOT (process == \"MobileGhosttyApp\" AND subsystem == \"com.apple.dt.xctest\")"
     raw=$(mktemp) && part=$(mktemp) && windows=$(mktemp) || return 0
     run_until $((SECONDS + 45)) python3 -I Script/failed-test-windows.py "$bundle" >"$windows" ||
         echo "[*] cannot tell when the failed tests ran"
