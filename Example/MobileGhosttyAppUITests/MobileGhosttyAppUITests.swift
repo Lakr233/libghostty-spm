@@ -13,6 +13,8 @@ import XCTest
 
     final class MobileGhosttyAppUITests: XCTestCase {
         private var app: XCUIApplication!
+        /// Set by a launch, cleared by the first text to show after it.
+        private var awaitsFirstOutput = false
 
         override func setUpWithError() throws {
             continueAfterFailure = false
@@ -34,8 +36,10 @@ import XCTest
         /// as a single tap: no menu, and the keyboard toggled away.
         private static let longPressDuration: TimeInterval = 1.2
 
-        /// How long the app may take to take the keyboard after a launch or a
-        /// return to the front.
+        /// How long the app may take to show itself, to take the keyboard and
+        /// to show its first text, after a launch or a return to the front.
+        /// The first keyboard delivery on a fresh hosted simulator was seen
+        /// to take 12 s.
         private static let launchTimeout: TimeInterval = 30
 
         /// Pins the app to English so menu titles and key labels match the
@@ -49,6 +53,7 @@ import XCTest
             if ProcessInfo.processInfo.environment["LIBGHOSTTY_INLINE_SELECTION"] == "0" {
                 app.launchArguments.append("--no-inline-selection")
             }
+            awaitsFirstOutput = true
             app.launch()
         }
 
@@ -89,9 +94,7 @@ import XCTest
         func testBackgroundForegroundKeepsTerminalUsable() throws {
             let terminal = try requireTerminalInteractionTarget()
             typeTerminalText("echo before-background\n", in: terminal)
-            // A fresh hosted simulator can finish its first keyboard delivery
-            // after typeText returns. Wait for the output before backgrounding.
-            waitForOutputLine("before-background", timeout: 20)
+            waitForOutputLine("before-background")
 
             for cycle in 1 ... 3 {
                 sendAppToBackgroundAndBack()
@@ -274,11 +277,20 @@ import XCTest
             timeout: TimeInterval = 8,
             until condition: (String) -> Bool,
         ) -> String? {
-            waitFor("viewport: \(description)", timeout: timeout, read: { viewportText() }, until: condition)
+            let text = waitFor(
+                "viewport: \(description)",
+                timeout: awaitsFirstOutput ? Self.launchTimeout : timeout,
+                read: { try outputElement.snapshot().value as? String },
+                until: condition,
+            )
+            if text != nil {
+                awaitsFirstOutput = false
+            }
+            return text
         }
 
-        private func waitForOutputLine(_ line: String, timeout: TimeInterval = 8) {
-            waitForViewport("output line \(line)", timeout: timeout) {
+        private func waitForOutputLine(_ line: String) {
+            waitForViewport("output line \(line)") {
                 Self.outputLines(of: $0).contains(line)
             }
         }
@@ -320,25 +332,38 @@ import XCTest
                 // previous unhide can be dropped; one retry tells that apart
                 // from an app that cannot hide.
                 let window = app.windows.firstMatch
-                var isHidden = false
-                for _ in 1 ... 2 where !isHidden {
+                var isAway = false
+                for _ in 1 ... 2 where !isAway {
                     app.typeKey("h", modifierFlags: .command)
-                    isHidden = waitFor("the window hidden", timeout: 5, failing: false, read: { window.isHittable }) { !$0 } != nil
+                    isAway = waitFor("the window hidden", timeout: 5, failing: false, read: { window.isHittable }) { !$0 } != nil
                 }
-                XCTAssertTrue(isHidden, "The app did not hide")
+                XCTAssertTrue(isAway, "The app did not hide")
                 app.activate()
                 XCTAssertTrue(window.waitForExistence(timeout: 5))
             #else
-                var isAway = false
-                for _ in 1 ... 2 where !isAway {
-                    XCUIDevice.shared.press(.home)
-                    isAway = waitFor("the app in the background", timeout: 5, failing: false, read: { app.state }) {
-                        $0 != .runningForeground
-                    } != nil
+                let before = waitForSettledKeyboard()
+                // One press, and time for it: under load the app was seen to leave
+                // the screen ten seconds later, and XCTest to call it in front for
+                // six more. A second press would arrive as late, and could take the
+                // app away again once it is back.
+                XCUIDevice.shared.press(.home)
+                let away = waitFor("the app in the background", timeout: Self.launchTimeout, failing: false, read: { app.state }) {
+                    $0 == .runningBackground || $0 == .runningBackgroundSuspended
                 }
-                XCTAssertTrue(isAway, "The app did not leave for the Home screen")
+                if away == nil {
+                    let now = try? terminalFocus()
+                    XCTFail("""
+                    The app did not leave for the Home screen: XCTest state \(app.state.rawValue), \
+                    the app before \(String(describing: before)), now \(String(describing: now))
+                    """)
+                }
                 app.activate()
-                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: Self.launchTimeout))
+                // XCTest says so before the scene is active, and text typed
+                // in between is lost.
+                waitFor("the app active again", timeout: Self.launchTimeout, read: terminalFocus) {
+                    $0.isActive && $0.activations > before?.activations ?? 0
+                }
             #endif
         }
 
@@ -1129,14 +1154,9 @@ import XCTest
 
         private func requireTerminalInteractionTarget() throws -> XCUIElement {
             let terminal = app.descendants(matching: .any)["terminal.surface"].firstMatch
-            if terminal.waitForExistence(timeout: 4), terminal.isHittable {
-                return terminal
-            }
-
-            let window = app.windows.firstMatch
-            XCTAssertTrue(window.waitForExistence(timeout: 8))
-            XCTAssertTrue(window.isHittable)
-            return window
+            XCTAssertTrue(terminal.waitForExistence(timeout: Self.launchTimeout))
+            waitFor("a terminal to tap", timeout: Self.launchTimeout, read: { terminal.isHittable }) { $0 }
+            return terminal
         }
 
         private func tapTerminal(in element: XCUIElement) {
@@ -1183,6 +1203,8 @@ import XCTest
                 /// `shown` (the input accessory bar alone counts), `hidden`,
                 /// or `moving` between the two.
                 var keyboard: String
+                /// How often the scene has become active.
+                var activations: Int
             }
 
             private func terminalFocus() throws -> TerminalFocus? {

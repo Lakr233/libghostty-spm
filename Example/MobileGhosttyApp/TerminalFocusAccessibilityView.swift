@@ -15,6 +15,8 @@
 
         private weak var terminalView: UIView?
         private var keyboard = Keyboard.hidden
+        /// Tells a scene that came back from one that has not left yet.
+        private var activations = 0
 
         init(terminalView: UIView) {
             self.terminalView = terminalView
@@ -26,6 +28,7 @@
             isUserInteractionEnabled = false
             alpha = 0.01
             for (name, selector) in [
+                (UIScene.didActivateNotification, #selector(sceneDidActivate)),
                 (UIResponder.keyboardWillShowNotification, #selector(keyboardWillMove)),
                 (UIResponder.keyboardWillHideNotification, #selector(keyboardWillMove)),
                 (UIResponder.keyboardDidShowNotification, #selector(keyboardDidMove)),
@@ -46,10 +49,15 @@
                 let isFocused = window?.isKeyWindow == true && terminalView?.isFirstResponder == true
                 return """
                 {"isActive":\(isActive),"isFocused":\(isFocused),\
-                "keyboard":"\(keyboard)"}
+                "keyboard":"\(keyboard)","activations":\(activations)}
                 """
             }
             set {}
+        }
+
+        @objc private func sceneDidActivate(_ notification: Notification) {
+            guard notification.object as? UIScene === window?.windowScene else { return }
+            activations += 1
         }
 
         @objc private func keyboardWillMove() {
