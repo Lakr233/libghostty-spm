@@ -364,7 +364,7 @@ import XCTest
             #if targetEnvironment(macCatalyst)
                 terminal.scroll(byDeltaX: 0, deltaY: 300)
             #else
-                terminal.swipeDown(velocity: .fast)
+                makeDrag { terminal.swipeDown(velocity: .fast) }
             #endif
         }
 
@@ -544,17 +544,15 @@ import XCTest
                 capture("inline-select-row-text")
 
                 // Select ends at the text, so its handle can trim within the row.
-                pointerCell(in: terminal, column: 16, fraction: 0).press(
-                    forDuration: 0.1,
-                    thenDragTo: pointerCell(in: terminal, column: 10, fraction: 0),
-                )
+                let end = pointerCell(in: terminal, column: 16, fraction: 0)
+                let trimmedEnd = pointerCell(in: terminal, column: 10, fraction: 0)
+                makeDrag { end.press(forDuration: 0.1, thenDragTo: trimmedEnd) }
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
                 // Grab inside the handle's hit target, away from the screen edge
                 // where XCTest clamps touch coordinates, and move six columns.
-                pointerCell(in: terminal, column: 2, fraction: 0).press(
-                    forDuration: 0.1,
-                    thenDragTo: pointerCell(in: terminal, column: 8, fraction: 0),
-                )
+                let start = pointerCell(in: terminal, column: 2, fraction: 0)
+                let trimmedStart = pointerCell(in: terminal, column: 8, fraction: 0)
+                makeDrag { start.press(forDuration: 0.1, thenDragTo: trimmedStart) }
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
                 capture("inline-select-row-trimmed")
                 app.menuItems["Copy"].tap()
@@ -655,7 +653,11 @@ import XCTest
                 waitForOutputLine("alpha beta gamma")
                 let start = pointerCell(in: terminal, column: 2, row: 3)
                 let end = pointerCell(in: terminal, column: 9, row: 3)
-                start.press(forDuration: Self.longPressDuration, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+                makeDrag {
+                    start.press(
+                        forDuration: Self.longPressDuration, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1,
+                    )
+                }
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4), app.debugDescription)
                 app.menuItems["Copy"].tap()
                 let copied = try XCTUnwrap(copiedSelectionText(in: terminal, timeout: 2))
@@ -777,7 +779,7 @@ import XCTest
                 // Finish beyond the wide glyph so event interpolation cannot
                 // leave the handle just before its final cell.
                 let extended = pointerCell(in: terminal, column: "inline-selection".count + 8)
-                endHandle.press(forDuration: 0.1, thenDragTo: extended)
+                makeDrag { endHandle.press(forDuration: 0.1, thenDragTo: extended) }
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
                 capture("inline-selection-drag")
                 app.menuItems["Copy"].tap()
@@ -929,7 +931,7 @@ import XCTest
                 func dragSelection(to edge: Double) {
                     let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
                     let end = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: edge))
-                    start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2)
+                    makeDrag { start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 2) }
                     XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 4))
                 }
                 let live = try XCTUnwrap(output.value as? String)
@@ -1080,9 +1082,9 @@ import XCTest
             typeTerminalText("help\n", in: terminal)
             capture("09-help-output")
 
-            terminal.swipeUp()
+            makeDrag { terminal.swipeUp() }
             capture("10-swipe-up")
-            terminal.swipeDown()
+            makeDrag { terminal.swipeDown() }
             capture("11-swipe-down")
 
             #if targetEnvironment(macCatalyst)
@@ -1289,7 +1291,7 @@ import XCTest
                 // cannot stop just before the last character.
                 let end = pointerCell(in: element, column: iPadPointerSelectionPrefix.count + expectedPointerSelection.count + 1)
                 let rightClick = pointerCell(in: element, column: iPadPointerSelectionPrefix.count + expectedPointerSelection.count / 2)
-                start.click(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+                makeDrag { start.click(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2) }
                 return rightClick
             }
 
@@ -1381,10 +1383,8 @@ import XCTest
                     .split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
                 let cell = try XCTUnwrap(numbers.count == 3 ? numbers[1] : nil)
                 let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-                start.press(
-                    forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 2.5 * cell)),
-                    withVelocity: .slow, thenHoldForDuration: 0.6,
-                )
+                let end = start.withOffset(CGVector(dx: 0, dy: 2.5 * cell))
+                makeDrag { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6) }
                 let after = try XCTUnwrap(waitForViewport("the viewport moved into the scrollback") {
                     $0.components(separatedBy: "\n").firstIndex(of: before[0]).map { $0 > 0 } ?? false
                 }).components(separatedBy: "\n")
@@ -1493,7 +1493,7 @@ import XCTest
                     let wanted = drag ?? (1.5 - (gone - gone.rounded(.down)) + lost)
                     let start = terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
                     let end = start.withOffset(CGVector(dx: 0, dy: wanted * cell))
-                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6)
+                    makeDrag { start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.6) }
                     let rested = (bottom - (try restingScrollOffset())) / cell
                     // A glide is no measure of what a held drag falls short.
                     if abs(rested - gone - wanted) < 1 {
@@ -1524,6 +1524,99 @@ import XCTest
                 }
                 return offset
             }
+        #endif
+
+        // MARK: - Drags
+
+        /// Makes a synthesized drag once SpringBoard answers. iOS holds an app's gestures until SpringBoard says that a touch
+        /// is not the system's, and a drag that is over by then never reaches the terminal.
+        ///
+        /// Mac Catalyst has no SpringBoard, and drags at once.
+        private func makeDrag(_ gesture: () -> Void) {
+            #if targetEnvironment(macCatalyst)
+                gesture()
+            #else
+                requireSpringBoard()
+                let start = Date()
+                gesture()
+                dragTimes.append((start, Date()))
+            #endif
+        }
+
+        #if !targetEnvironment(macCatalyst)
+            /// An answer this quick says that SpringBoard is running. A slower one is asked for again.
+            private static let springBoardPromptAnswer: TimeInterval = 5
+
+            /// The last question goes out this long after a test began to wait, over all its drags, and XCTest gives it up
+            /// 30 s later. See the 300 s a test may take in `Script/test-ui-simulator.sh`.
+            private static let springBoardPatience: TimeInterval = 130
+
+            private var dragTimes: [(start: Date, end: Date)] = []
+            private var springBoardWait: TimeInterval = 0
+            /// Whether the question out now has an answer; nil with none out.
+            private var springBoardAnswers: Bool?
+
+            private func requireSpringBoard() {
+                var answered = false
+                repeat {
+                    let start = Date()
+                    answered = askSpringBoard()
+                    let took = Date().timeIntervalSince(start)
+                    springBoardWait += took
+                    if answered, took < Self.springBoardPromptAnswer {
+                        return
+                    }
+                } while springBoardWait < Self.springBoardPatience
+                // One that answers slowly to the end delays the drag and does not lose it.
+                if !answered {
+                    dragTimes = []
+                    XCTFail(String(
+                        format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made", springBoardWait,
+                    ))
+                }
+            }
+
+            /// Reads SpringBoard's windows, which its main thread has to answer. XCTest records a question it gives up as
+            /// a failure of the test; `record(_:)` takes it as no answer instead.
+            private func askSpringBoard() -> Bool {
+                let continues = continueAfterFailure
+                continueAfterFailure = true
+                springBoardAnswers = true
+                defer {
+                    springBoardAnswers = nil
+                    continueAfterFailure = continues
+                }
+                _ = XCUIApplication(bundleIdentifier: "com.apple.springboard").windows.firstMatch.exists
+                return springBoardAnswers == true
+            }
+
+            /// Says of every failure after a drag when the finger moved and whether SpringBoard answers now, so a stuck
+            /// simulator is not taken for a lost scroll. Printed as well: XCTest has spent 100 s on recording a failure,
+            /// and the time limit can cut it off.
+            override func record(_ issue: XCTIssue) {
+                guard springBoardAnswers == nil else {
+                    springBoardAnswers = false
+                    return
+                }
+                guard !dragTimes.isEmpty else { return super.record(issue) }
+                let start = Date()
+                let answered = askSpringBoard()
+                let took = String(format: "%.1f s", Date().timeIntervalSince(start))
+                let drags = dragTimes.map { "\(Self.clock.string(from: $0.start)) to \(Self.clock.string(from: $0.end))" }
+                let report = "SpringBoard \(answered ? "answered in" : "did not answer in") \(took), "
+                    + "asked at \(Self.clock.string(from: start)); drags: \(drags.joined(separator: ", "))"
+                print("drag-failure: \(issue.compactDescription) [\(report)]")
+                var issue = issue
+                issue.compactDescription += " [\(report)]"
+                super.record(issue)
+            }
+
+            private static let clock: DateFormatter = {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.dateFormat = "HH:mm:ss.SSS"
+                return formatter
+            }()
         #endif
 
         private func pointerCell(
