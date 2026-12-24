@@ -655,6 +655,7 @@ import XCTest
                         forDuration: Self.longPressDuration, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1,
                     )
                 }
+                logDelivery(of: "long-press", attempt: 1)
                 // Not made again if it arrives as something else: there are links around.
                 if isUndelivered("long press", gestures.last?.touch, lasting: \.held, atLeast: Self.longPressRecognition) {
                     failUndelivered("long press")
@@ -1568,6 +1569,7 @@ import XCTest
                 for tries in 1 ... Self.deliveryTries {
                     let coordinate = point()
                     let touch = deliver("long press") { coordinate.press(forDuration: Self.longPressDuration) }
+                    logDelivery(of: "long-press", attempt: tries)
                     guard isUndelivered("long press", touch, lasting: \.held, atLeast: Self.longPressRecognition) else {
                         return
                     }
@@ -1690,6 +1692,19 @@ import XCTest
                 return touch
             }
 
+            /// One line for every long press and slow drag, passed or not, to find in a run's log how often the app's main
+            /// thread stands still, and when. Blocks under 0.05 s count as none.
+            private func logDelivery(of kind: String, attempt: Int) {
+                guard let touch = gestures.last?.touch else {
+                    return print("gesture-delivery: \(kind) attempt=\(attempt) touch=none")
+                }
+                let block = touch.longestBlock.map { String(format: "%.3f from=%+.3f", $0[1], $0[0]) } ?? "none"
+                print(String(
+                    format: "gesture-delivery: %@ attempt=%d lasted=%.3f blocked-before=%.3f longest-block=%@",
+                    kind, attempt, touch.duration, touch.blocked, block,
+                ))
+            }
+
             /// Whether the simulator cut the gesture short on its way to the app, the one reason to make it again.
             ///
             /// Two other cases are not made again: when nothing got to the app, or no lift, since it may still be on its way,
@@ -1792,6 +1807,7 @@ import XCTest
                             withVelocity: XCUIGestureVelocity(rawValue: distance / Self.dragDuration), thenHoldForDuration: hold,
                         )
                     }
+                    logDelivery(of: "slow-drag", attempt: tries)
                     let touch = gestures.last?.touch
                     let isWhole = touch.map { abs($0.travel - distance) <= Self.travelTolerance } ?? false
                     guard isUndelivered(
