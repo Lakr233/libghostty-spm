@@ -17,6 +17,9 @@
 # hardware key has been pressed the software keyboard stays hidden for the
 # rest of the boot, and the software-keyboard tests would find no keys.
 #
+# Each test may run for TEST_TIME_ALLOWANCE seconds, so a hung one fails by
+# name instead of holding the job until its timeout. Nothing is retried.
+#
 # A failure does not collect a sysdiagnose: `simctl diagnose` takes many
 # minutes, holds the result bundle open meanwhile, and adds nothing the
 # bundle's screenshots and logs do not already show.
@@ -28,6 +31,9 @@ cd "$(dirname "$0")/.."
 LABEL=${1:?Usage: test-ui-simulator.sh <iPhone|iPad> <result-bundle-prefix>}
 RESULT_PREFIX=${2:?Usage: test-ui-simulator.sh <iPhone|iPad> <result-bundle-prefix>}
 TEST_CLASS=MobileGhosttyAppUITests/MobileGhosttyAppUITests
+# The longest healthy test seen on CI took 223 s. XCTest rounds up to whole
+# minutes.
+TEST_TIME_ALLOWANCE=300
 DERIVED_DATA="${LIBGHOSTTY_DERIVED_DATA:-$(pwd)/build/UITestDerivedData}"
 HARDWARE_KEY_TESTS=(
     testInlineLongPressSelectionCopiesWithKeyboard
@@ -103,6 +109,9 @@ run_tests() {
         -testLanguage en \
         -testRegion US \
         -collect-test-diagnostics never \
+        -test-timeouts-enabled YES \
+        -default-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
+        -maximum-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
         -resultBundlePath "$RESULT_PREFIX-$name.xcresult" \
         "$@" || { echo "[!] $LABEL $name failed"; STATUS=1; }
 }
