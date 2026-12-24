@@ -12,11 +12,6 @@
 # system localizes the edit menu and the keyboard's keys) or a simulator left
 # with a Pinyin keyboard would otherwise change what the tests type and tap.
 #
-# A new simulator's first app launch is far slower than any later one, and has
-# timed out the first test. Once per run, before any test, the app is
-# installed, launched until it has the keyboard's focus, and uninstalled. This
-# is best effort: it logs how long each step took, and a failure only warns.
-#
 # The suite runs twice, inline selection off and on. Tests that press keys on
 # XCTest's simulated hardware keyboard run last, each on a fresh boot: once a
 # hardware key has been pressed the software keyboard stays hidden for the
@@ -39,7 +34,6 @@ TEST_CLASS=MobileGhosttyAppUITests/MobileGhosttyAppUITests
 # The longest healthy test seen on CI took 223 s. XCTest rounds up to whole
 # minutes.
 TEST_TIME_ALLOWANCE=300
-FIRST_LAUNCH_LIMIT=180
 DERIVED_DATA="${LIBGHOSTTY_DERIVED_DATA:-$(pwd)/build/UITestDerivedData}"
 HARDWARE_KEY_TESTS=(
     testInlineLongPressSelectionCopiesWithKeyboard
@@ -137,50 +131,6 @@ save_simulator_log() {
     rm -f "$raw"
 }
 
-# Echoes a step of the first launch with how long it took.
-step() {
-    local name="$1" started=$SECONDS result=0
-    shift
-    "$@" || result=$?
-    echo "[*] first launch: $name $([ "$result" = 0 ] && echo took || echo "failed after") $((SECONDS - started))s"
-    return "$result"
-}
-
-# Launches the app with the first test run's arguments and waits for its debug
-# log to say the terminal has the keyboard's focus.
-launch_until_focused() {
-    local deadline=$1 log pid focused=1
-    log=$(mktemp) || return 1
-    xcrun simctl launch --console --terminate-running-process "$UDID" wiki.qaq.MobileGhosttyApp \
-        --ui-testing --no-inline-selection -AppleLanguages "(en)" -AppleLocale en_US >"$log" 2>&1 &
-    pid=$!
-    while ((SECONDS < deadline)); do
-        if grep -qF '[lifecycle] focus=true' "$log"; then
-            focused=0
-            break
-        fi
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 1
-    done
-    ((focused == 0)) || tail -5 "$log"
-    run_until $((SECONDS + 30)) xcrun simctl terminate "$UDID" wiki.qaq.MobileGhosttyApp >/dev/null 2>&1 || true
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    rm -f "$log"
-    return "$focused"
-}
-
-# Uninstalled again, so that the tests find the simulator as they would have:
-# the pasteboard grant outlives an uninstall.
-first_launch() {
-    local deadline=$((SECONDS + FIRST_LAUNCH_LIMIT)) result=0
-    local app="$DERIVED_DATA/Build/Products/Debug-iphonesimulator/MobileGhosttyApp.app"
-    step install run_until "$deadline" xcrun simctl install "$UDID" "$app" || return 1
-    step launch launch_until_focused "$deadline" || result=1
-    step uninstall run_until $((SECONDS + 30)) xcrun simctl uninstall "$UDID" wiki.qaq.MobileGhosttyApp || result=1
-    return "$result"
-}
-
 STATUS=0
 run_tests() {
     local name="$1" inline="$2"
@@ -233,9 +183,6 @@ for test in "${HARDWARE_KEY_TESTS[@]}"; do
 done
 for inline in 0 1; do
     boot_fresh
-    if ((inline == 0)); then
-        step total first_launch || echo "[!] warning: the first launch before the tests did not finish"
-    fi
     run_tests "inline-$inline" "$inline" "${SKIP[@]}"
 done
 for test in "${HARDWARE_KEY_TESTS[@]}"; do
