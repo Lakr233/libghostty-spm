@@ -2,8 +2,9 @@ import CoreGraphics
 
 /// A finger's drag of the system scroll view, and whether anything moved the scroll view during it.
 ///
-/// A drag that reaches a busy main thread late can arrive as one move and the lift. UIKit then begins and ends it with
-/// the content offset where it was, and the finger's travel is still to be scrolled, once.
+/// iOS holds a drag until SpringBoard lets the touch through, for 0.75 s at most. After the full 0.75 s UIKit begins the
+/// drag with no translation and leaves the content offset where it was to the end, however far the finger still goes;
+/// a drag that arrived as one move and the lift has done the same. The travel is then still to be scrolled, once.
 struct TerminalScrollDrag: Equatable {
     private var isLost = false
 
