@@ -9,6 +9,7 @@
     import GhosttyKit
     import QuartzCore
     import UIKit
+    import UIKit.UIGestureRecognizerSubclass
 
     /// Pan recognizer accepting only wheel and trackpad scroll events.
     final class TerminalScrollWheelGestureRecognizer: UIPanGestureRecognizer {
@@ -22,6 +23,49 @@
 
         override func shouldReceive(_ event: UIEvent) -> Bool {
             event.type == .scroll
+        }
+    }
+
+    /// The touch pan, which also knows what its finger did before it began.
+    final class TerminalTouchPanGestureRecognizer: UIPanGestureRecognizer {
+        private var landedTouches = 0
+        private var landingInWindow: CGPoint = .zero
+        /// When the finger had gone far enough for a pan, by the touch's own time.
+        private var recognizableAt: TimeInterval?
+
+        /// What the translation leaves out if the pan, which begins now, is late; zero when more than one finger landed.
+        func untoldTravel(in view: UIView) -> CGPoint {
+            guard landedTouches == 1, let recognizableAt else { return .zero }
+            let landing = view.convert(landingInWindow, from: nil)
+            let point = location(in: view)
+            return TerminalTouchPanTravel.untold(
+                by: translation(in: view),
+                of: CGPoint(x: point.x - landing.x, y: point.y - landing.y),
+                delay: ProcessInfo.processInfo.systemUptime - recognizableAt,
+            )
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesBegan(touches, with: event)
+            landedTouches += touches.count
+            landingInWindow = touches.first?.location(in: nil) ?? .zero
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesMoved(touches, with: event)
+            guard recognizableAt == nil, landedTouches == 1, let touch = touches.first else { return }
+            // A busy main thread gets the finger's moves merged into one or two; what was merged still has its times.
+            recognizableAt = (event.coalescedTouches(for: touch) ?? [touch]).first {
+                let point = $0.location(in: nil)
+                return hypot(point.x - landingInWindow.x, point.y - landingInWindow.y)
+                    >= TerminalTouchPanTravel.recognitionDistance
+            }?.timestamp
+        }
+
+        override func reset() {
+            super.reset()
+            landedTouches = 0
+            recognizableAt = nil
         }
     }
 
@@ -83,7 +127,7 @@
             surface?.sendMouseScroll(x: Double(pixels.x), y: Double(pixels.y), mods: scrollMods.rawValue)
         }
 
-        @objc func handleTouchScrollGesture(_ gesture: UIPanGestureRecognizer) {
+        @objc func handleTouchScrollGesture(_ gesture: TerminalTouchPanGestureRecognizer) {
             #if !targetEnvironment(macCatalyst)
                 if usesInlineTextSelection {
                     if gesture.state == .began {
@@ -155,8 +199,17 @@
             }
         }
 
-        private func scrollTouchTravel(of gesture: UIPanGestureRecognizer, at report: TerminalTouchPanTravel.Report) {
-            guard let travel = TerminalTouchPanTravel.taken(gesture.translation(in: self), at: report) else { return }
+        private func scrollTouchTravel(
+            of gesture: TerminalTouchPanGestureRecognizer,
+            at report: TerminalTouchPanTravel.Report,
+        ) {
+            var translation = gesture.translation(in: self)
+            if report == .began, surface?.isMouseCaptured != true {
+                let untold = gesture.untoldTravel(in: self)
+                translation.x += untold.x
+                translation.y += untold.y
+            }
+            guard let travel = TerminalTouchPanTravel.taken(translation, at: report) else { return }
             gesture.setTranslation(.zero, in: self)
             TerminalDebugLog.log(
                 .input,
