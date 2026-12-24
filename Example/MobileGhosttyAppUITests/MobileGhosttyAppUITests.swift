@@ -1692,15 +1692,16 @@ import XCTest
 
             /// Whether the simulator cut the gesture short on its way to the app, the one reason to make it again.
             ///
-            /// Two other cases fail the test here and are not made again: when nothing got to the app, or no lift, since it
-            /// may still be on its way, and when the app's own main thread kept the touch waiting, which is no fault of the
-            /// simulator.
+            /// Two other cases are not made again: when nothing got to the app, or no lift, since it may still be on its way,
+            /// and when the app's own main thread kept the touch waiting, which is no fault of the simulator. The first
+            /// fails the test here, and so does the second unless `failsWhenBlocked` is off.
             private func isUndelivered(
                 _ name: String,
                 _ touch: DeliveredTouch?,
                 lasting time: KeyPath<DeliveredTouch, Double>,
                 atLeast needed: TimeInterval,
                 isWhole: Bool = true,
+                failsWhenBlocked: Bool = true,
             ) -> Bool {
                 guard let touch else {
                     XCTFail("The simulator did not deliver the \(name): no touch got to the app in \(Int(Self.stepTimeout)) s")
@@ -1714,10 +1715,15 @@ import XCTest
                 guard got < needed || !isWhole else { return false }
                 print("undelivered: \(gestures.last?.description ?? "")")
                 if got < needed, got + touch.blocked >= needed {
-                    XCTFail(String(
+                    let blocked = String(
                         format: "The app's main thread was blocked for %.3f s as the %@ arrived, and got %.3f s of it",
                         touch.blocked, name, got,
-                    ))
+                    )
+                    if failsWhenBlocked {
+                        XCTFail(blocked)
+                    } else {
+                        print("undelivered: \(blocked), so it is not made again")
+                    }
                     return false
                 }
                 return true
@@ -1768,8 +1774,9 @@ import XCTest
             /// Drags a finger slowly, for a test that asks where the drag took something. It moves at once, and has to go
             /// 10 points in 0.7 s, or it is a long press: no drag shorter than 40 points.
             ///
-            /// Made again when the simulator did not deliver it, and only while nothing on screen has moved: what a drag
-            /// did, whole or not, is for the test to judge.
+            /// Made again when the simulator did not deliver it, and only while nothing on screen has moved. One that is not
+            /// made again is for the test to judge, whole or not: the terminal can scroll all the way for a drag that the
+            /// app got late and short, and a press too short is never a long press.
             private func dragFinger(
                 from start: XCUICoordinate,
                 to end: XCUICoordinate,
@@ -1788,12 +1795,13 @@ import XCTest
                     let touch = gestures.last?.touch
                     let isWhole = touch.map { abs($0.travel - distance) <= Self.travelTolerance } ?? false
                     guard isUndelivered(
-                        "drag", touch, lasting: \.duration, atLeast: Self.gestureHold, isWhole: isWhole,
+                        "drag", touch, lasting: \.duration, atLeast: Self.gestureHold, isWhole: isWhole, failsWhenBlocked: false,
                     ) else {
                         return
                     }
                     guard mayRepeat, tries < Self.deliveryTries else {
-                        return failUndelivered("drag")
+                        print("undelivered: not made again, the test judges what that drag did")
+                        return
                     }
                     _ = try? restingScrollOffset()
                     guard scrolledPicture() == before else {
