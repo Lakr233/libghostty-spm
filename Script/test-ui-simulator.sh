@@ -21,8 +21,8 @@
 # name instead of holding the job until its timeout. Nothing is retried.
 #
 # A failure does not collect a sysdiagnose: `simctl diagnose` takes many
-# minutes, holds the result bundle open meanwhile, and adds nothing the
-# bundle's screenshots and logs do not already show.
+# minutes and holds the result bundle open meanwhile. The last ten minutes of
+# the simulator's log, which the bundle lacks, are saved next to it instead.
 
 set -euo pipefail
 
@@ -98,12 +98,45 @@ allow_paste() {
          VALUES ('kTCCServicePasteboard', 'wiki.qaq.MobileGhosttyApp', 0, 2, 2, 1, 0);"
 }
 
+# Runs a command, ending it once SECONDS reaches the deadline: macOS has no
+# `timeout`.
+run_until() {
+    local deadline=$1 pid
+    shift
+    "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if ((SECONDS >= deadline)); then
+            kill -9 "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null
+}
+
+# What the app, the runner and the services that launch them logged, compressed
+# and cut to the last 20 MB. Best effort: it changes no result.
+save_simulator_log() {
+    local file="$1" raw process predicate=
+    for process in MobileGhosttyApp MobileGhosttyAppUITests-Runner SpringBoard \
+        runningboardd testmanagerd launchservicesd installd; do
+        predicate="$predicate${predicate:+ OR }process == \"$process\""
+    done
+    raw=$(mktemp) || return 0
+    run_until $((SECONDS + 60)) xcrun simctl spawn "$UDID" log show \
+        --last 10m --style compact --predicate "$predicate" >"$raw" 2>/dev/null ||
+        echo "[*] the simulator log is incomplete"
+    tail -c 20000000 "$raw" | gzip >"$file" || true
+    rm -f "$raw"
+}
+
 STATUS=0
 run_tests() {
     local name="$1" inline="$2"
     shift 2
     echo "[*] $LABEL $name (inline selection $inline)"
-    rm -rf "$RESULT_PREFIX-$name.xcresult"
+    rm -rf "$RESULT_PREFIX-$name.xcresult" "$RESULT_PREFIX-$name.log.gz"
     TEST_RUNNER_LIBGHOSTTY_INLINE_SELECTION="$inline" xcodebuild "${XCODEBUILD[@]}" \
         test-without-building \
         -testLanguage en \
@@ -113,7 +146,11 @@ run_tests() {
         -default-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
         -maximum-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
         -resultBundlePath "$RESULT_PREFIX-$name.xcresult" \
-        "$@" || { echo "[!] $LABEL $name failed"; STATUS=1; }
+        "$@" || {
+        echo "[!] $LABEL $name failed"
+        STATUS=1
+        save_simulator_log "$RESULT_PREFIX-$name.log.gz"
+    }
 }
 
 XCODEBUILD=(

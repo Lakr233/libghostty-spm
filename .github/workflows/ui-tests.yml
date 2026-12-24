@@ -47,7 +47,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: libghostty-ui-${{ matrix.slug }}-xcresult
-          path: ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.xcresult
+          path: |
+            ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.xcresult
+            ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.log.gz
           retention-days: 7
 
   mac-catalyst:
