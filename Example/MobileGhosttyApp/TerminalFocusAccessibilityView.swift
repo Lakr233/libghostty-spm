@@ -64,12 +64,19 @@
             keyboard = .moving
         }
 
-        /// The input accessory bar alone counts as the keyboard, as it does
-        /// for the terminal: a hide can end with the bar still on screen.
+        /// Shown while the terminal is the first responder and the frame is on
+        /// screen, the terminal's own rule (`UITerminalView.keyboardDidHide`).
+        /// The frame alone says nothing: a hide always ends with the accessory
+        /// bar's 60 pt on screen, whether the bar stays or goes with the focus.
         @objc private func keyboardDidMove(_ notification: Notification) {
-            let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            let screen = window?.windowScene?.screen.bounds
-            keyboard = frame.flatMap { frame in screen.map(frame.intersects) } == true ? .shown : .hidden
+            guard terminalView?.isFirstResponder == true,
+                  let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                  let screen = window?.windowScene?.screen.bounds
+            else {
+                keyboard = .hidden
+                return
+            }
+            keyboard = frame.intersects(screen) ? .shown : .hidden
         }
     }
 #endif
