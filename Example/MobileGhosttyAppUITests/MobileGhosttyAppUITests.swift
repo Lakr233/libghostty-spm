@@ -1642,7 +1642,7 @@ import XCTest
                     let made = "\(name) \(clock.string(from: start)) to \(clock.string(from: end))\(waited)"
                     guard let touch else { return "\(made), no touch in the app" }
                     return made + String(
-                        format: ", in the app down at %@ for %.3f s, held for %.3f s, %d moves, %.1f pt, %@",
+                        format: ", in the app \(touch.end ?? "not lifted"), down at %@ for %.3f s, held for %.3f s, %d moves, %.1f pt, %@",
                         clock.string(from: touch.down), touch.duration, touch.held, max(0, touch.points.count - 2),
                         touch.travel, touch.blocks,
                     )
@@ -1672,7 +1672,7 @@ import XCTest
                 return try decoder.decode([DeliveredTouch].self, from: Data(value.utf8))
             }
 
-            /// Makes a gesture and waits for its touches in the app; nil when none got there.
+            /// Makes a gesture and waits for its touch in the app, until it lifts; nil when none got there.
             @discardableResult
             private func deliver(_ name: String, after wait: TimeInterval? = nil, _ gesture: () -> Void) -> DeliveredTouch? {
                 let earlier = waitFor("the app's record of touches", timeout: Self.stepTimeout, read: deliveredTouches) { _ in true }
@@ -1684,14 +1684,17 @@ import XCTest
                     let new = $0.filter { $0.number > last }
                     return !new.isEmpty && new.allSatisfy { $0.end != nil }
                 }
-                gestures.append(Gesture(name: name, wait: wait, start: start, end: end, touch: touches?.last))
-                return touches?.last
+                // Without a lift in time, what there is of it.
+                let touch = (touches ?? (try? deliveredTouches()) ?? []).last { $0.number > last }
+                gestures.append(Gesture(name: name, wait: wait, start: start, end: end, touch: touch))
+                return touch
             }
 
             /// Whether the simulator cut the gesture short on its way to the app, the one reason to make it again.
             ///
-            /// Two other cases fail the test here and are not made again: when nothing got to the app, since it may still be
-            /// on its way, and when the app's own main thread kept the touch waiting, which is no fault of the simulator.
+            /// Two other cases fail the test here and are not made again: when nothing got to the app, or no lift, since it
+            /// may still be on its way, and when the app's own main thread kept the touch waiting, which is no fault of the
+            /// simulator.
             private func isUndelivered(
                 _ name: String,
                 _ touch: DeliveredTouch?,
@@ -1701,6 +1704,10 @@ import XCTest
             ) -> Bool {
                 guard let touch else {
                     XCTFail("The simulator did not deliver the \(name): no touch got to the app in \(Int(Self.stepTimeout)) s")
+                    return false
+                }
+                guard touch.end != nil else {
+                    XCTFail("The simulator did not deliver all of the \(name): no lift got to the app in \(Int(Self.stepTimeout)) s")
                     return false
                 }
                 let got = touch[keyPath: time]
