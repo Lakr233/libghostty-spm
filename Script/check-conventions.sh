@@ -176,6 +176,9 @@ for p in sorted((ROOT / "Example").glob("*UITest*/**/*.swift")):
     for m in re.finditer(r'\bXCTNSPredicateExpectation\b|\bexpectation\(\s*for:', code):
         line = code.count("\n", 0, m.start()) + 1
         fail(f"{p.relative_to(ROOT)}:{line}: use waitFor(_:timeout:read:until:); a predicate expectation drops the query its deadline interrupts")
+    for line, text in enumerate(code.splitlines(), 1):
+        if ".snapshot()" in text and '"terminal.focus"' not in text:
+            fail(f"{p.relative_to(ROOT)}:{line}: read value, not snapshot(), which cuts a value off after 512 characters")
 
 def blank(m):
     return re.sub(r'[^\n]', ' ', m.group(0))

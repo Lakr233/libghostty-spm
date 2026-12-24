@@ -291,7 +291,10 @@ import XCTest
             let text = waitFor(
                 "viewport: \(description)",
                 timeout: awaitsFirstOutput ? Self.launchTimeout : Self.stepTimeout,
-                read: { try outputElement.snapshot().value as? String },
+                // Not `snapshot()`, which cuts a value off after 512 characters.
+                // `value` fails the test on an element that is not there; this
+                // one stays from the launch on.
+                read: { outputElement.exists ? outputElement.value as? String : nil },
                 until: condition,
             )
             if text != nil {
@@ -1220,6 +1223,8 @@ import XCTest
             }
 
             private func terminalFocus() throws -> TerminalFocus? {
+                // `snapshot()` throws while the app is away, where `value` would
+                // fail the test. It cuts off after 512 characters; this has under 100.
                 let value = try app.staticTexts["terminal.focus"].snapshot().value as? String
                 return try value.map { try JSONDecoder().decode(TerminalFocus.self, from: Data($0.utf8)) }
             }
