@@ -224,6 +224,8 @@ import XCTest
                 }
                 capture("keyboard-toggled")
 
+                // The last tap can have brought up an iPad's accessory bar alone.
+                requireSoftwareKeyboard(in: terminal)
                 let finalGrid = try XCTUnwrap(terminalGridSize(in: terminal))
                 XCTAssertEqual(finalGrid, shownGrid)
                 typeTerminalText("echo after-keyboard-toggle\n", in: terminal)
