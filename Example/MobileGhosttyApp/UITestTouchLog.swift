@@ -29,6 +29,9 @@
             /// down. What the app itself kept waiting is not the simulator's
             /// fault.
             let blocked: Double
+            /// The longest the main thread was blocked between down and the
+            /// lift: from when, in seconds since down, and for how long.
+            var longestBlock: [Double]?
             var end: String?
             /// Down, each move and the lift: seconds since down, x, y.
             var points: [[Double]] = []
@@ -73,6 +76,9 @@
                 ])
                 if ended {
                     touches[index].end = touch.phase == .ended ? "lifted" : "cancelled"
+                    touches[index].longestBlock = mainThread.longestBlock(from: down, to: now).map {
+                        [Self.rounded($0.start - down, to: 1000), Self.rounded($0.took, to: 1000)]
+                    }
                 }
             }
         }
@@ -90,7 +96,18 @@
         private let lock = NSLock()
         private var timer: (any DispatchSourceTimer)?
         private var asked: TimeInterval?
-        private var last: (answered: TimeInterval, took: TimeInterval) = (0, 0)
+        private var last = Block(start: 0, took: 0)
+        /// The latest that lasted longer than a test cares to know.
+        private var blocks: [Block] = []
+
+        struct Block {
+            let start: TimeInterval
+            let took: TimeInterval
+
+            var end: TimeInterval {
+                start + took
+            }
+        }
 
         func start() {
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -107,9 +124,22 @@
                 if let asked {
                     return now - asked
                 }
-                return now - last.answered < 0.1 ? last.took : 0
+                return now - last.end < 0.1 ? last.took : 0
             }
         }
+
+        /// The longest block with a part in this time, on the main thread at
+        /// the end of it. One can have begun 50 ms before it says so.
+        func longestBlock(from start: TimeInterval, to end: TimeInterval) -> Block? {
+            lock.withLock {
+                let current = asked.map { Block(start: $0, took: end - $0) }
+                return (blocks + [current].compactMap(\.self))
+                    .filter { $0.end > start && $0.took >= Self.shortest }
+                    .max { $0.took < $1.took }
+            }
+        }
+
+        private static let shortest: TimeInterval = 0.05
 
         private func ask() {
             let isWaiting = lock.withLock {
@@ -121,8 +151,11 @@
             DispatchQueue.main.async { [self] in
                 lock.withLock {
                     let now = ProcessInfo.processInfo.systemUptime
-                    last = (now, now - (asked ?? now))
+                    last = Block(start: asked ?? now, took: now - (asked ?? now))
                     asked = nil
+                    if last.took >= Self.shortest {
+                        blocks = blocks.suffix(31) + [last]
+                    }
                 }
             }
         }

@@ -1587,6 +1587,8 @@ import XCTest
                 var down: Date
                 /// How long the app's main thread had been blocked when the touch came down.
                 var blocked: Double
+                /// The longest block between down and the lift: from when, in seconds since down, and for how long.
+                var longestBlock: [Double]?
                 /// `lifted` or `cancelled`; nil while the finger is down.
                 var end: String?
                 /// Down, each move and the lift: seconds since down, x, y.
@@ -1607,7 +1609,18 @@ import XCTest
 
                 var trace: String {
                     let path = points.map { String(format: "%.3f (%.1f, %.1f)", $0[0], $0[1], $0[2]) }
-                    return "touch \(number), type \(type), \(end ?? "still down"): \(path.joined(separator: " "))"
+                    return "touch \(number), type \(type), \(end ?? "still down"), \(blocks): \(path.joined(separator: " "))"
+                }
+
+                /// What kept the app's main thread from the touch, the thing to look at when a gesture did nothing.
+                var blocks: String {
+                    let before = String(format: "main thread blocked for %.3f s before it", blocked)
+                    guard end != nil else { return before }
+                    guard let longestBlock else { return "\(before) and never for 0.05 s during it" }
+                    return before + String(
+                        format: " and for %.3f s during it, from %+.3f s at %@", longestBlock[1], longestBlock[0],
+                        MobileGhosttyAppUITests.clock.string(from: down.addingTimeInterval(longestBlock[0])),
+                    )
                 }
 
                 private func distance(to point: [Double]) -> Double {
@@ -1629,9 +1642,9 @@ import XCTest
                     let made = "\(name) \(clock.string(from: start)) to \(clock.string(from: end))\(waited)"
                     guard let touch else { return "\(made), no touch in the app" }
                     return made + String(
-                        format: ", in the app down at %@ for %.3f s, held for %.3f s, %d moves, %.1f pt, main thread blocked for %.3f s",
+                        format: ", in the app down at %@ for %.3f s, held for %.3f s, %d moves, %.1f pt, %@",
                         clock.string(from: touch.down), touch.duration, touch.held, max(0, touch.points.count - 2),
-                        touch.travel, touch.blocked,
+                        touch.travel, touch.blocks,
                     )
                 }
             }
