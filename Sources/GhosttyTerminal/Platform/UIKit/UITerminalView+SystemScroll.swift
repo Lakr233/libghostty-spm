@@ -34,8 +34,7 @@
             var overscrollFill: CALayer?
             var isSyncing = false
             var isUIKitMoving = false
-            /// Whether the drag under way has moved the scroll view yet.
-            var dragHasScrolled = false
+            var drag = TerminalScrollDrag()
             var lastDidScroll: CFTimeInterval = 0
             /// Display-link row alignment; `UIScrollView.setContentOffset(_:animated:)` cannot be cancelled mid-flight.
             var alignLink: CADisplayLink?
