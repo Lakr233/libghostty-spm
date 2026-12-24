@@ -114,7 +114,12 @@ final class GhosttyTerminalAppUITests: XCTestCase {
             capture("unhidden-\(cycle)")
             XCTAssertTrue(Self.outputLines(of: viewportText()).contains("before-hide"))
 
-            // No click: the terminal must still be first responder after unhide.
+            // No click: the terminal must still be first responder after
+            // unhide. Until the app is active again its keys go elsewhere.
+            waitFor("the app active, cycle \(cycle)", timeout: Self.stepTimeout, read: { runningApp?.isActive }) { $0 }
+            waitFor("the terminal focused, cycle \(cycle)", timeout: Self.stepTimeout, read: {
+                terminal.value(forKey: "hasKeyboardFocus") as? Bool
+            }, until: { $0 })
             app.typeText("echo after-unhide-\(cycle)\n")
             waitForOutputLine("after-unhide-\(cycle)")
         }

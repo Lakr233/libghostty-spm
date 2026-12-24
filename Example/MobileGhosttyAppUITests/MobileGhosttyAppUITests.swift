@@ -892,6 +892,8 @@ import XCTest
                 launchApp(["--ui-testing-history-fixture"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
+                // The keyboard on its way up moves the rows under a finger.
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let output = app.descendants(matching: .any)["terminal.output"].firstMatch
                 func rows(in text: String) -> [Int] {
                     text.components(separatedBy: "history-").dropFirst().compactMap { Int($0.prefix(3)) }
@@ -1357,6 +1359,8 @@ import XCTest
                 launchApp(["--ui-testing-history-fixture", "--ui-testing-scroll-rows"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
+                // The keyboard on its way up moves the rows under a finger.
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let before = viewportText().components(separatedBy: "\n")
                 let numbers = (app.staticTexts["terminal.grid"].value as? String ?? "")
                     .split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
@@ -1414,6 +1418,7 @@ import XCTest
                     "--ui-testing-history-fixture", "--ui-testing-scroll-anywhere", "--ui-testing-rest-rows=3.25",
                 ])
                 let terminal = try requireTerminalInteractionTarget()
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let scroll = app.staticTexts["terminal.scroll"]
                 XCTAssertTrue(scroll.waitForExistence(timeout: Self.stepTimeout))
                 waitFor("the viewport rested 3.25 rows back", timeout: Self.launchTimeout, read: { scroll.label }) {
@@ -1459,6 +1464,8 @@ import XCTest
                 launchApp(["--ui-testing-history-fixture"] + arguments)
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("history-044 left middle right")
+                // The keyboard on its way up moves the rows under a finger.
+                waitForKeyboardFocus(in: terminal, timeout: Self.launchTimeout)
                 let geometry = app.staticTexts["terminal.grid"]
                 XCTAssertTrue(geometry.waitForExistence(timeout: Self.stepTimeout))
                 let numbers = (geometry.value as? String ?? "")
