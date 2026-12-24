@@ -1578,6 +1578,9 @@ import XCTest
                 }
             }
 
+            /// How XCTest words a question it gave up.
+            private static let queryTimeout = "Timed out while evaluating UI query"
+
             /// Reads SpringBoard's windows, which its main thread has to answer. XCTest records a question it gives up as
             /// a failure of the test; `record(_:)` takes it as no answer instead.
             private func askSpringBoard() -> Bool {
@@ -1596,7 +1599,9 @@ import XCTest
             /// simulator is not taken for a lost scroll. Printed as well: XCTest has spent 100 s on recording a failure,
             /// and the time limit can cut it off.
             override func record(_ issue: XCTIssue) {
-                guard springBoardAnswers == nil else {
+                if springBoardAnswers != nil {
+                    // Anything else that fails while the question is out, a crash of the app say, is a failure.
+                    guard issue.compactDescription.contains(Self.queryTimeout) else { return super.record(issue) }
                     springBoardAnswers = false
                     return
                 }
