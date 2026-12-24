@@ -187,6 +187,11 @@ run_tests() {
     shift 2
     echo "[*] $LABEL $name (inline selection $inline)"
     rm -rf "$RESULT_PREFIX-$name.xcresult" "$RESULT_PREFIX-$name.log.gz"
+    # A test asked for by name has to have run.
+    local argument required=() result=0
+    for argument in "$@"; do
+        [[ $argument != -only-testing:* ]] || required+=("${argument#*/}")
+    done
     TEST_RUNNER_LIBGHOSTTY_INLINE_SELECTION="$inline" xcodebuild "${XCODEBUILD[@]}" \
         test-without-building \
         -testLanguage en \
@@ -196,7 +201,10 @@ run_tests() {
         -default-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
         -maximum-test-execution-time-allowance "$TEST_TIME_ALLOWANCE" \
         -resultBundlePath "$RESULT_PREFIX-$name.xcresult" \
-        "$@" || {
+        "$@" || result=1
+    # ${required[@]+...}: an empty array is unbound to macOS's bash 3.2.
+    ./Script/check-test-results.sh "$RESULT_PREFIX-$name.xcresult" ${required[@]+"${required[@]}"} || result=1
+    ((result == 0)) || {
         echo "[!] $LABEL $name failed"
         STATUS=1
         save_simulator_log "$RESULT_PREFIX-$name.log.gz"
