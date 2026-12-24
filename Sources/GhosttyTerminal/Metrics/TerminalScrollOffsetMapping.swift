@@ -84,6 +84,11 @@ struct TerminalScrollOffsetMapping: Equatable {
         offset < -unit || offset > maxOffset + unit
     }
 
+    /// Where a finger that went `travel` points down takes a scroll view resting at `offset`, short of the rubber band.
+    static func offset(dragging offset: CGFloat, by travel: CGFloat, maxOffset: CGFloat) -> CGFloat {
+        min(max(0, offset - travel), maxOffset)
+    }
+
     /// True when UIKit rounds `target` onto `current` (writing it triggers no `scrollViewDidScroll`).
     static func rounds(_ target: CGFloat, onto current: CGFloat, unit: CGFloat) -> Bool {
         abs((target / unit).rounded() * unit - current) < unit / 2
