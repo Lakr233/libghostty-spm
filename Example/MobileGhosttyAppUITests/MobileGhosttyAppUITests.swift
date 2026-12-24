@@ -1326,10 +1326,13 @@ import XCTest
                 }
             }
 
+            /// Sends the keyboard away. After a hardware key it can be folded
+            /// to its accessory bar, and a tap sends that off as well.
             private func dismissTerminalKeyboard(in element: XCUIElement) {
-                // Hardware input can retain focus while the software keyboard is hidden.
-                _ = waitForSettledKeyboard()
-                guard app.keys["q"].exists, app.keys["q"].isHittable else { return }
+                guard waitForSettledKeyboard()?.isFocused == true else {
+                    print("keyboard-skip: the terminal has no keyboard to send away")
+                    return
+                }
                 toggleKeyboard(in: element, to: false)
             }
         #endif
