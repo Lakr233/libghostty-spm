@@ -169,6 +169,7 @@ final class ViewController: UIViewController {
                 openedURL.translatesAutoresizingMaskIntoConstraints = false
                 view.addSubview(openedURL)
                 view.addSubview(TerminalFocusAccessibilityView(terminalView: terminalView))
+                view.addSubview(UITestTouchLogAccessibilityView())
                 if ProcessInfo.processInfo.arguments.contains("--ui-testing-scroll-anywhere") {
                     terminalView.configuration.scrollBehavior = .restsAnywhere
                 }

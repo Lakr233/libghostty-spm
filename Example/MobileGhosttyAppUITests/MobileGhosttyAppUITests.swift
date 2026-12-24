@@ -33,9 +33,9 @@ import XCTest
             launchApp()
         }
 
-        /// Comfortably past the 0.7 s long-press recognizer. A loaded runner
-        /// can shorten a synthesized press, and at 0.8 s an iPad press ended
-        /// as a single tap: no menu, and the keyboard toggled away.
+        /// Comfortably past the 0.7 s long-press recognizer. At 0.8 s an iPad
+        /// press ended as a single tap: no menu, and the keyboard toggled
+        /// away. A loaded runner can still shorten it, see `longPress`.
         private static let longPressDuration: TimeInterval = 1.2
 
         /// How long the app may take to show itself, to take the keyboard and
@@ -412,7 +412,7 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 requireSoftwareKeyboard(in: terminal)
-                pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 let command = accessoryKey("Command")
                 XCTAssertTrue(command.waitForExistence(timeout: Self.stepTimeout))
@@ -444,7 +444,7 @@ import XCTest
                     // Before the copy: raising the keyboard can type through
                     // XCTest, which replaces the pasteboard.
                     requireSoftwareKeyboard(in: terminal)
-                    pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
+                    longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                     XCTAssertTrue(app.menuItems["Send Key"].waitForExistence(timeout: Self.stepTimeout))
                     app.menuItems["Send Key"].tap()
                     XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
@@ -467,8 +467,7 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
                 for input in ["arrow", "control", "escape"] {
-                    let point = pointerCell(in: terminal, column: 4)
-                    point.press(forDuration: Self.longPressDuration)
+                    longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                     XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                     switch input {
                     case "arrow": accessoryKey("Left Arrow").tap()
@@ -487,7 +486,7 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\necho touch-copy-ready\n", in: terminal)
                 waitForOutputLine("touch-copy-ready")
-                pointerCell(in: terminal, column: 4).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
@@ -507,7 +506,7 @@ import XCTest
                         switch gesture {
                         case "double tap": word.doubleTap()
                         case "triple tap": terminal.tap(withNumberOfTaps: 3, numberOfTouches: 1)
-                        default: word.press(forDuration: Self.longPressDuration)
+                        default: longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                         }
                         XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
@@ -517,9 +516,8 @@ import XCTest
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                     }
 
-                    let blank = pointerCell(in: terminal, column: 24)
                     for action in ["Select", "Select All"] {
-                        blank.press(forDuration: Self.longPressDuration)
+                        longPress(in: terminal, at: pointerCell(in: terminal, column: 24))
                         XCTAssertTrue(app.menuItems[action].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                         app.menuItems[action].tap()
@@ -542,7 +540,7 @@ import XCTest
                 launchApp(["--ui-testing-hidden-selection"])
                 let terminal = try requireTerminalInteractionTarget()
                 waitForOutputLine("touch-copy-ready")
-                pointerCell(in: terminal, column: 24).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 24))
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 app.menuItems["Select"].tap()
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
@@ -638,7 +636,7 @@ import XCTest
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("echo menu-priority\n", in: terminal)
-                terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)))
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
                 waitForMenuToClose("Select")
@@ -656,6 +654,10 @@ import XCTest
                     start.press(
                         forDuration: Self.longPressDuration, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1,
                     )
+                }
+                // Not made again if it arrives as something else: there are links around.
+                if isUndelivered("long press", gestures.last?.touch, lasting: \.held, atLeast: Self.longPressRecognition) {
+                    failUndelivered("long press")
                 }
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
@@ -722,7 +724,8 @@ import XCTest
                 XCTAssertTrue(opened.waitForExistence(timeout: Self.stepTimeout))
 
                 // Long press on a web link selects it and leads the menu with Open Link.
-                pointerCell(in: terminal, column: 10, row: 0).press(forDuration: Self.longPressDuration)
+                // Not made again if it arrives as a tap, which opens the link.
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 10, row: 0), mayRepeat: false)
                 XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Copy"].exists)
                 app.menuItems["Open Link"].tap()
@@ -730,13 +733,13 @@ import XCTest
                 waitForMenuToClose("Copy")
 
                 // Long press on a non-web OSC 8 link also leads the menu with Open Link.
-                pointerCell(in: terminal, column: 4, row: 2).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 4, row: 2), mayRepeat: false)
                 XCTAssertTrue(app.menuItems["Open Link"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Open Link"].tap()
                 waitForOpenedURL("mailto:test@example.com", in: opened)
 
                 // Plain text does not offer Open Link.
-                pointerCell(in: terminal, column: 2, row: 3).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 2, row: 3))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertFalse(app.menuItems["Open Link"].exists)
             }
@@ -747,23 +750,24 @@ import XCTest
                 typeTerminalText("clear\n", in: terminal)
                 typeTerminalText("echo inline-selection 你好\n", in: terminal)
                 waitForOutputLine("inline-selection 你好")
-                let point = pointerCell(in: terminal, column: 4)
-                point.press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertTrue(app.menuItems["Paste"].exists)
                 capture("inline-selection-word")
                 let endHandle = pointerCell(in: terminal, column: "inline-selection".count, fraction: 0)
                 // Finish well beyond the wide glyph: the handle does not
-                // follow the finger until iOS lets the touch through.
+                // follow the finger until iOS lets the touch through. The
+                // drag is not made again: the text would not say whether the
+                // handle had moved.
                 let extended = pointerCell(in: terminal, column: "inline-selection".count + 16)
-                dragFinger(from: endHandle, to: extended, thenHoldForDuration: 0)
+                dragFinger(from: endHandle, to: extended, thenHoldForDuration: 0, mayRepeat: false)
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 capture("inline-selection-drag")
                 app.menuItems["Copy"].tap()
                 XCTAssertEqual(copiedSelectionText(in: terminal), "inline-selection 你好")
                 // Select again after Copy clears the selection, then expand and Select All.
-                point.press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: pointerCell(in: terminal, column: 4))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 try assertSuppliedSystemMenuIsVisible()
                 XCTAssertTrue(revealNativeMenuItem("Copy").exists)
@@ -782,7 +786,7 @@ import XCTest
                         .last { !$0.trimmingCharacters(in: .whitespaces).isEmpty },
                 )
                 // Select from empty space below the prompt, then copy the nearest text row.
-                terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)))
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertTrue(app.menuItems["Paste"].exists)
@@ -805,7 +809,7 @@ import XCTest
                 let terminal = try requireTerminalInteractionTarget()
                 typeTerminalText("clear\n", in: terminal)
                 typeTerminalText("echo inline-selection\n", in: terminal)
-                terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)))
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertFalse(app.menuItems["Paste"].exists)
                 XCTAssertTrue(revealNativeMenuItem("Host Action").waitForExistence(timeout: Self.stepTimeout))
@@ -814,7 +818,7 @@ import XCTest
                 try assertSuppliedSystemMenuIsVisible()
                 revealNativeMenuItem("Host Action").tap()
                 XCTAssertEqual(terminal.value as? String, "host:none")
-                terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.025)).press(forDuration: Self.longPressDuration)
+                longPress(in: terminal, at: terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.025)))
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 XCTAssertTrue(app.menuItems["Select All"].exists)
                 XCTAssertFalse(app.menuItems["Paste"].exists)
@@ -1272,7 +1276,7 @@ import XCTest
         #endif
 
         private func longPressTerminal(in element: XCUIElement, offset: CGVector? = nil) {
-            element.coordinate(withNormalizedOffset: offset ?? terminalInteractionOffset).press(forDuration: Self.longPressDuration)
+            longPress(in: element, at: element.coordinate(withNormalizedOffset: offset ?? terminalInteractionOffset))
         }
 
         #if targetEnvironment(macCatalyst)
@@ -1419,7 +1423,9 @@ import XCTest
             /// finger was, unless it is moved with it.
             func testInlineLongPressRestingAnywhereSelectsTheWordDrawnThere() throws {
                 let word = try restingAnywhereOutputNumber(atRowFraction: 0.85)
-                word.point.press(forDuration: Self.longPressDuration)
+                // Not made again if it arrives as a tap: the keyboard it toggles
+                // takes the rest between two rows away, and the point with it.
+                longPress(in: word.terminal, at: word.point, mayRepeat: false)
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout), app.debugDescription)
                 app.menuItems["Copy"].tap()
                 let copied = try XCTUnwrap(copiedSelectionText(in: word.terminal))
@@ -1537,6 +1543,185 @@ import XCTest
             }
         #endif
 
+        // MARK: - Delivery
+
+        /// Presses for as long as the terminal's long press takes, and makes sure that the app got it.
+        ///
+        /// A loaded simulator can hand a press of 1.2 s to the app as a tap. Only the app's own record of the touch says
+        /// so (`terminal.touches`), never what the terminal made of it: a terminal that takes a long press for a tap has
+        /// to fail the test. A press the app got is not made again, whatever comes of it.
+        ///
+        /// `point` is asked for again with every press, once the keyboard is back where the tap found it.
+        private func longPress(
+            in terminal: XCUIElement,
+            at point: @autoclosure () -> XCUICoordinate,
+            mayRepeat: Bool = true,
+        ) {
+            #if targetEnvironment(macCatalyst)
+                point().press(forDuration: Self.longPressDuration)
+            #else
+                let isFocused = (try? terminalFocus())?.isFocused ?? true
+                let height = terminal.frame.height
+                for tries in 1 ... Self.deliveryTries {
+                    let coordinate = point()
+                    let touch = deliver("long press") { coordinate.press(forDuration: Self.longPressDuration) }
+                    guard isUndelivered("long press", touch, lasting: \.held, atLeast: Self.longPressRecognition) else {
+                        return
+                    }
+                    guard mayRepeat, tries < Self.deliveryTries else {
+                        return failUndelivered("long press")
+                    }
+                    undoTap(in: terminal, isFocused: isFocused, height: height)
+                }
+            #endif
+        }
+
+        #if !targetEnvironment(macCatalyst)
+            /// A touch as the app got it: `terminal.touches`, by the time the app's window had each event.
+            private struct DeliveredTouch: Decodable {
+                var number: Int
+                var type: Int
+                var down: Date
+                /// How long the app's main thread had been blocked when the touch came down.
+                var blocked: Double
+                /// `lifted` or `cancelled`; nil while the finger is down.
+                var end: String?
+                /// Down, each move and the lift: seconds since down, x, y.
+                var points: [[Double]]
+
+                var duration: Double {
+                    points.last?[0] ?? 0
+                }
+
+                var travel: Double {
+                    points.last.map(distance(to:)) ?? 0
+                }
+
+                /// How long the finger stayed within the 10 points that a long press may move.
+                var held: Double {
+                    points.first { distance(to: $0) > 10 }?[0] ?? duration
+                }
+
+                var trace: String {
+                    let path = points.map { String(format: "%.3f (%.1f, %.1f)", $0[0], $0[1], $0[2]) }
+                    return "touch \(number), type \(type), \(end ?? "still down"): \(path.joined(separator: " "))"
+                }
+
+                private func distance(to point: [Double]) -> Double {
+                    hypot(point[1] - points[0][1], point[2] - points[0][2])
+                }
+            }
+
+            private struct Gesture: CustomStringConvertible {
+                var name: String
+                /// How long SpringBoard kept it waiting; nil when it was not asked.
+                var wait: TimeInterval?
+                var start: Date
+                var end: Date
+                var touch: DeliveredTouch?
+
+                var description: String {
+                    let clock = MobileGhosttyAppUITests.clock
+                    let waited = wait.map { String(format: " after %.1f s of waiting for SpringBoard", $0) } ?? ""
+                    let made = "\(name) \(clock.string(from: start)) to \(clock.string(from: end))\(waited)"
+                    guard let touch else { return "\(made), no touch in the app" }
+                    return made + String(
+                        format: ", in the app down at %@ for %.3f s, held for %.3f s, %d moves, %.1f pt, main thread blocked for %.3f s",
+                        clock.string(from: touch.down), touch.duration, touch.held, max(0, touch.points.count - 2),
+                        touch.travel, touch.blocked,
+                    )
+                }
+            }
+
+            /// `minimumPressDuration` of the terminal's long press.
+            private static let longPressRecognition: TimeInterval = 0.7
+
+            /// How long iOS holds an app's gestures back at most. A drag that is over by then never reaches the terminal.
+            private static let gestureHold: TimeInterval = 0.75
+
+            /// How far the end of a drag may be from where it was sent, in points.
+            private static let travelTolerance = 5.0
+
+            /// How often a gesture is made that the simulator does not deliver.
+            private static let deliveryTries = 3
+
+            /// The drags and long presses of the test so far.
+            private var gestures: [Gesture] = []
+
+            private func deliveredTouches() throws -> [DeliveredTouch]? {
+                let log = app.staticTexts["terminal.touches"]
+                guard log.exists, let value = log.value as? String else { return nil }
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .secondsSince1970
+                return try decoder.decode([DeliveredTouch].self, from: Data(value.utf8))
+            }
+
+            /// Makes a gesture and waits for its touches in the app; nil when none got there.
+            @discardableResult
+            private func deliver(_ name: String, after wait: TimeInterval? = nil, _ gesture: () -> Void) -> DeliveredTouch? {
+                let earlier = waitFor("the app's record of touches", timeout: Self.stepTimeout, read: deliveredTouches) { _ in true }
+                let last = earlier?.last?.number ?? 0
+                let start = Date()
+                gesture()
+                let end = Date()
+                let touches = waitFor("a touch in the app", timeout: Self.stepTimeout, failing: false, read: deliveredTouches) {
+                    let new = $0.filter { $0.number > last }
+                    return !new.isEmpty && new.allSatisfy { $0.end != nil }
+                }
+                gestures.append(Gesture(name: name, wait: wait, start: start, end: end, touch: touches?.last))
+                return touches?.last
+            }
+
+            /// Whether the simulator cut the gesture short on its way to the app, the one reason to make it again.
+            ///
+            /// Two other cases fail the test here and are not made again: when nothing got to the app, since it may still be
+            /// on its way, and when the app's own main thread kept the touch waiting, which is no fault of the simulator.
+            private func isUndelivered(
+                _ name: String,
+                _ touch: DeliveredTouch?,
+                lasting time: KeyPath<DeliveredTouch, Double>,
+                atLeast needed: TimeInterval,
+                isWhole: Bool = true,
+            ) -> Bool {
+                guard let touch else {
+                    XCTFail("The simulator did not deliver the \(name): no touch got to the app in \(Int(Self.stepTimeout)) s")
+                    return false
+                }
+                let got = touch[keyPath: time]
+                guard got < needed || !isWhole else { return false }
+                print("undelivered: \(gestures.last?.description ?? "")")
+                if got < needed, got + touch.blocked >= needed {
+                    XCTFail(String(
+                        format: "The app's main thread was blocked for %.3f s as the %@ arrived, and got %.3f s of it",
+                        touch.blocked, name, got,
+                    ))
+                    return false
+                }
+                return true
+            }
+
+            private func failUndelivered(_ name: String) {
+                let tries = gestures.reversed().prefix { $0.name == name }.count
+                XCTFail("The simulator did not deliver the \(name), last of \(tries): \(gestures.last?.description ?? "")")
+            }
+
+            /// Puts the keyboard back after a press that arrived as a tap, which toggles it. One too long for a tap and too
+            /// short for a long press does nothing.
+            private func undoTap(in terminal: XCUIElement, isFocused: Bool, height: CGFloat) {
+                let isToggled = waitFor("the keyboard toggled by that tap", timeout: 5, failing: false, read: terminalFocus) {
+                    $0.isFocused != isFocused && $0.keyboard == ($0.isFocused ? "shown" : "hidden")
+                } != nil
+                if isToggled {
+                    toggleKeyboard(in: terminal, to: isFocused)
+                }
+                waitForKeyboardFocus(isFocused, in: terminal)
+                // A tap can bring up the accessory bar alone.
+                if isFocused, terminal.frame.height != height {
+                    requireSoftwareKeyboard(in: terminal)
+                }
+            }
+        #endif
+
         // MARK: - Drags
 
         /// Makes a synthesized drag or pinch once SpringBoard answers. iOS holds an app's gestures until SpringBoard says that a touch
@@ -1548,9 +1733,7 @@ import XCTest
                 gesture()
             #else
                 let wait = requireSpringBoard()
-                let start = Date()
-                gesture()
-                drags.append((wait, start, Date()))
+                deliver("drag", after: wait, gesture)
             #endif
         }
 
@@ -1561,16 +1744,45 @@ import XCTest
 
             /// Drags a finger slowly, for a test that asks where the drag took something. It moves at once, and has to go
             /// 10 points in 0.7 s, or it is a long press: no drag shorter than 40 points.
+            ///
+            /// Made again when the simulator did not deliver it, and only while nothing on screen has moved: what a drag
+            /// did, whole or not, is for the test to judge.
             private func dragFinger(
-                from start: XCUICoordinate, to end: XCUICoordinate, thenHoldForDuration hold: TimeInterval = 0.6,
+                from start: XCUICoordinate,
+                to end: XCUICoordinate,
+                thenHoldForDuration hold: TimeInterval = 0.6,
+                mayRepeat: Bool = true,
             ) {
                 let distance = hypot(end.screenPoint.x - start.screenPoint.x, end.screenPoint.y - start.screenPoint.y)
-                makeDrag {
-                    start.press(
-                        forDuration: 0.05, thenDragTo: end,
-                        withVelocity: XCUIGestureVelocity(rawValue: distance / Self.dragDuration), thenHoldForDuration: hold,
-                    )
+                for tries in 1 ... Self.deliveryTries {
+                    let before = scrolledPicture()
+                    makeDrag {
+                        start.press(
+                            forDuration: 0.05, thenDragTo: end,
+                            withVelocity: XCUIGestureVelocity(rawValue: distance / Self.dragDuration), thenHoldForDuration: hold,
+                        )
+                    }
+                    let touch = gestures.last?.touch
+                    let isWhole = touch.map { abs($0.travel - distance) <= Self.travelTolerance } ?? false
+                    guard isUndelivered(
+                        "drag", touch, lasting: \.duration, atLeast: Self.gestureHold, isWhole: isWhole,
+                    ) else {
+                        return
+                    }
+                    guard mayRepeat, tries < Self.deliveryTries else {
+                        return failUndelivered("drag")
+                    }
+                    _ = try? restingScrollOffset()
+                    guard scrolledPicture() == before else {
+                        print("undelivered: that drag moved the picture, so it is not made again")
+                        return
+                    }
                 }
+            }
+
+            /// Where the scroll view stands, and the text on screen.
+            private func scrolledPicture() -> String {
+                "\(app.staticTexts["terminal.scroll"].value ?? "")\n\(viewportText())"
             }
 
             /// An answer this quick says that SpringBoard is running; it takes 5 to 16 ms. A slower one is asked for again.
@@ -1588,7 +1800,6 @@ import XCTest
             /// How XCTest words a question it gave up.
             private static let queryTimeout = "Timed out while evaluating UI query"
 
-            private var drags: [(wait: TimeInterval, start: Date, end: Date)] = []
             /// Whether the question out now has an answer; nil with none out.
             private var springBoardAnswers: Bool?
 
@@ -1621,7 +1832,7 @@ import XCTest
                         format: "The simulator's SpringBoard is stuck: no answer in %.0f s, so no drag was made", wait,
                     )
                     print("drag-failure: \(report)")
-                    drags = []
+                    gestures = []
                     // The final screenshot would wait for SpringBoard as well.
                     app = nil
                     XCTFail(report)
@@ -1643,9 +1854,9 @@ import XCTest
                 return springBoardAnswers == true
             }
 
-            /// Says of every failure after a drag when the finger moved, how long SpringBoard had kept it waiting, and
-            /// whether SpringBoard answers now, so a stuck simulator is not taken for a lost scroll. Printed as well: XCTest
-            /// has spent 100 s on recording a failure, and the time limit can cut it off.
+            /// Says of every failure after a drag or a long press what the app got of it, and after a drag how long
+            /// SpringBoard had kept it waiting and whether it answers now, so a stuck simulator is not taken for a lost
+            /// scroll. Printed as well: XCTest has spent 100 s on recording a failure, and the time limit can cut it off.
             override func record(_ issue: XCTIssue) {
                 if springBoardAnswers != nil {
                     // Anything else that fails while the question is out, a crash of the app say, is a failure.
@@ -1653,19 +1864,21 @@ import XCTest
                     springBoardAnswers = false
                     return
                 }
-                guard !drags.isEmpty else { return super.record(issue) }
-                let start = Date()
-                let answered = mayAskSpringBoard ? askSpringBoard() : nil
-                let took = String(format: "%.1f s", Date().timeIntervalSince(start))
-                let made = drags.map {
-                    let times = "\(Self.clock.string(from: $0.start)) to \(Self.clock.string(from: $0.end))"
-                    return times + String(format: " after %.1f s of waiting for it", $0.wait)
+                guard !gestures.isEmpty else { return super.record(issue) }
+                var report = "gestures: \(gestures.map(\.description).joined(separator: "; "))"
+                let trace = gestures.compactMap(\.touch).map(\.trace).joined(separator: "\n")
+                print("touch-trace: \(trace)")
+                if gestures.contains(where: { $0.wait != nil }) {
+                    let start = Date()
+                    let answered = mayAskSpringBoard ? askSpringBoard() : nil
+                    let took = String(format: "%.1f s", Date().timeIntervalSince(start))
+                    let state = answered.map { "\($0 ? "answered" : "did not answer") in \(took)" } ?? "not asked, too late in the test"
+                    report = "SpringBoard \(state), at \(Self.clock.string(from: start)); \(report)"
                 }
-                let state = answered.map { "\($0 ? "answered" : "did not answer") in \(took)" } ?? "not asked, too late in the test"
-                let report = "SpringBoard \(state), at \(Self.clock.string(from: start)); drags: \(made.joined(separator: ", "))"
-                print("drag-failure: \(issue.compactDescription) [\(report)]")
+                print("gesture-failure: \(issue.compactDescription) [\(report)]")
                 var issue = issue
                 issue.compactDescription += " [\(report)]"
+                issue.add(XCTAttachment(string: trace))
                 super.record(issue)
             }
 
