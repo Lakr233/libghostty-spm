@@ -3,6 +3,27 @@ import GhosttyKit
 import Testing
 
 struct TerminalPointerPolicyTests {
+    /// UIKit reports the release of a modifier with its own flag still set.
+    @Test(arguments: [
+        (0xE0, TerminalInputModifiers.ctrl), (0xE4, .ctrl), (0xE1, .shift), (0xE5, .shift),
+        (0xE2, .alt), (0xE6, .alt), (0xE3, .super_), (0xE7, .super_),
+    ] as [(UInt16, TerminalInputModifiers)])
+    func `a released modifier is no longer held`(usage: UInt16, own: TerminalInputModifiers) {
+        let all: TerminalInputModifiers = [.ctrl, .shift, .alt, .super_, .caps]
+        #expect(TerminalPointerPolicy.heldModifiers(own, afterKey: usage, isRelease: false) == own)
+        #expect(TerminalPointerPolicy.heldModifiers(own, afterKey: usage, isRelease: true) == [])
+        #expect(TerminalPointerPolicy.heldModifiers(all, afterKey: usage, isRelease: true) == all.subtracting(own))
+    }
+
+    @Test
+    func `other keys and Caps Lock leave the held modifiers alone`() {
+        // Cmd+- : the minus goes up while Command is still down.
+        #expect(TerminalPointerPolicy.heldModifiers(.super_, afterKey: 0x2D, isRelease: true) == .super_)
+        // Caps Lock's flag says that it is locked, whatever its key does.
+        #expect(TerminalPointerPolicy.heldModifiers(.caps, afterKey: 0x39, isRelease: false) == .caps)
+        #expect(TerminalPointerPolicy.heldModifiers(.caps, afterKey: 0x39, isRelease: true) == .caps)
+    }
+
     @Test
     func `maps secondary middle extra and primary`() {
         #expect(GHOSTTY_MOUSE_LEFT.rawValue == 1)

@@ -16,7 +16,9 @@ jobs:
   ios-simulator:
     name: ${{ matrix.label }} Simulator UI Tests
     runs-on: macos-26
-    timeout-minutes: 60
+    # About 1.5 times the slowest run (iPad, just under an hour). A hung test
+    # is cut off by the script's per-test allowance, long before this.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +47,29 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: libghostty-ui-${{ matrix.slug }}-xcresult
-          path: ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.xcresult
+          path: |
+            ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.xcresult
+            ${{ runner.temp }}/libghostty-ui-${{ matrix.slug }}-*.log.gz
+          retention-days: 7
+
+      # Must not change or hold up the result: the bundle has them too.
+      - name: Export ${{ matrix.label }} Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          python3 -I Script/export-ui-screenshots.py "$RUNNER_TEMP/screenshots" "$RUNNER_TEMP"/libghostty-ui-${{ matrix.slug }}-*.xcresult
+
+      - name: Upload ${{ matrix.label }} Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: libghostty-ui-${{ matrix.slug }}-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
           retention-days: 7
 
   mac-catalyst:
@@ -70,10 +94,14 @@ jobs:
             -scheme MobileGhosttyApp \
             -destination 'platform=macOS,variant=Mac Catalyst' \
             -resultBundlePath "$RUNNER_TEMP/libghostty-ui-maccatalyst.xcresult" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300 \
             MACOSX_DEPLOYMENT_TARGET=15.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+          ./Script/check-test-results.sh "$RUNNER_TEMP/libghostty-ui-maccatalyst.xcresult"
 
       - name: Upload Mac Catalyst Result Bundle
         if: always()
@@ -81,6 +109,26 @@ jobs:
         with:
           name: libghostty-ui-maccatalyst-xcresult
           path: ${{ runner.temp }}/libghostty-ui-maccatalyst.xcresult
+          retention-days: 7
+
+      # Must not change or hold up the result: the bundle has them too.
+      - name: Export Mac Catalyst Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          python3 -I Script/export-ui-screenshots.py "$RUNNER_TEMP/screenshots" "$RUNNER_TEMP"/libghostty-ui-maccatalyst.xcresult
+
+      - name: Upload Mac Catalyst Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: libghostty-ui-maccatalyst-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
           retention-days: 7
 
   macos-appkit:
@@ -105,9 +153,13 @@ jobs:
             -scheme GhosttyTerminalApp \
             -destination 'platform=macOS' \
             -resultBundlePath "$RUNNER_TEMP/libghostty-ui-macos.xcresult" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+          ./Script/check-test-results.sh "$RUNNER_TEMP/libghostty-ui-macos.xcresult"
 
       - name: Upload macOS AppKit Result Bundle
         if: always()
@@ -115,4 +167,24 @@ jobs:
         with:
           name: libghostty-ui-macos-xcresult
           path: ${{ runner.temp }}/libghostty-ui-macos.xcresult
+          retention-days: 7
+
+      # Must not change or hold up the result: the bundle has them too.
+      - name: Export macOS AppKit Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          python3 -I Script/export-ui-screenshots.py "$RUNNER_TEMP/screenshots" "$RUNNER_TEMP"/libghostty-ui-macos.xcresult
+
+      - name: Upload macOS AppKit Screenshots
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: libghostty-ui-macos-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
           retention-days: 7

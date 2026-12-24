@@ -9,6 +9,7 @@
     import GhosttyKit
     import QuartzCore
     import UIKit
+    import UIKit.UIGestureRecognizerSubclass
 
     /// Pan recognizer accepting only wheel and trackpad scroll events.
     final class TerminalScrollWheelGestureRecognizer: UIPanGestureRecognizer {
@@ -22,6 +23,56 @@
 
         override func shouldReceive(_ event: UIEvent) -> Bool {
             event.type == .scroll
+        }
+    }
+
+    /// The touch pan, which also knows what its finger did before it began.
+    final class TerminalTouchPanGestureRecognizer: UIPanGestureRecognizer {
+        private var landedTouches = 0
+        private var landingInWindow: CGPoint = .zero
+        /// When the finger had gone far enough for a pan, by the touch's own time.
+        private var recognizableAt: TimeInterval?
+
+        /// How long ago the finger had gone far enough for a pan, this one or another on the same touches.
+        var recognitionDelay: TimeInterval {
+            recognizableAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        }
+
+        /// The finger's way since it landed, up to `point`; nil when more than one landed.
+        func fingerTravel(to point: CGPoint, in view: UIView) -> CGPoint? {
+            guard landedTouches == 1 else { return nil }
+            let landing = view.convert(landingInWindow, from: nil)
+            return CGPoint(x: point.x - landing.x, y: point.y - landing.y)
+        }
+
+        /// What the translation leaves out if the pan, which begins now, is late; zero when more than one finger landed.
+        func untoldTravel(in view: UIView) -> CGPoint {
+            fingerTravel(to: location(in: view), in: view).map {
+                TerminalTouchPanTravel.untold(by: translation(in: view), of: $0, delay: recognitionDelay)
+            } ?? .zero
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesBegan(touches, with: event)
+            landedTouches += touches.count
+            landingInWindow = touches.first?.location(in: nil) ?? .zero
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            super.touchesMoved(touches, with: event)
+            guard recognizableAt == nil, landedTouches == 1, let touch = touches.first else { return }
+            // A busy main thread gets the finger's moves merged into one or two; what was merged still has its times.
+            recognizableAt = (event.coalescedTouches(for: touch) ?? [touch]).first {
+                let point = $0.location(in: nil)
+                return hypot(point.x - landingInWindow.x, point.y - landingInWindow.y)
+                    >= TerminalTouchPanTravel.recognitionDistance
+            }?.timestamp
+        }
+
+        override func reset() {
+            super.reset()
+            landedTouches = 0
+            recognizableAt = nil
         }
     }
 
@@ -83,7 +134,7 @@
             surface?.sendMouseScroll(x: Double(pixels.x), y: Double(pixels.y), mods: scrollMods.rawValue)
         }
 
-        @objc func handleTouchScrollGesture(_ gesture: UIPanGestureRecognizer) {
+        @objc func handleTouchScrollGesture(_ gesture: TerminalTouchPanGestureRecognizer) {
             #if !targetEnvironment(macCatalyst)
                 if usesInlineTextSelection {
                     if gesture.state == .began {
@@ -115,25 +166,18 @@
                 momentumScroll.panIsActive = true
                 momentumScroll.settleToken += 1
                 core.scrollSettler.hold()
+                scrollTouchTravel(of: gesture, at: .began)
 
             case .changed:
                 guard pointer.session.reported == nil else { return }
-                let translation = gesture.translation(in: self)
-                gesture.setTranslation(.zero, in: self)
-                TerminalDebugLog.log(
-                    .input,
-                    "touch scroll changed translation=\(String(format: "%.2f", translation.x))x\(String(format: "%.2f", translation.y))",
-                )
-                if usesInlineTextSelection, !momentumScroll.scrollsLocally {
-                    sendPointerPosition(at: gesture.location(in: self))
-                }
-                core.scrollSettler.hold()
-                scrollTouchContent(by: translation, momentum: .none)
+                scrollTouchTravel(of: gesture, at: .changed)
 
             case .ended:
                 momentumScroll.panIsActive = false
                 guard pointer.session.reported == nil else { return }
+                // Read first: setting the translation is documented to reset it.
                 let velocity = gesture.velocity(in: self)
+                scrollTouchTravel(of: gesture, at: .ended)
                 TerminalDebugLog.log(
                     .input,
                     "touch scroll ended velocity=\(String(format: "%.2f", velocity.x))x\(String(format: "%.2f", velocity.y))",
@@ -160,6 +204,29 @@
             default:
                 break
             }
+        }
+
+        private func scrollTouchTravel(
+            of gesture: TerminalTouchPanGestureRecognizer,
+            at report: TerminalTouchPanTravel.Report,
+        ) {
+            var translation = gesture.translation(in: self)
+            if report == .began, surface?.isMouseCaptured != true {
+                let untold = gesture.untoldTravel(in: self)
+                translation.x += untold.x
+                translation.y += untold.y
+            }
+            guard let travel = TerminalTouchPanTravel.taken(translation, at: report) else { return }
+            gesture.setTranslation(.zero, in: self)
+            TerminalDebugLog.log(
+                .input,
+                "touch scroll \(report) translation=\(String(format: "%.2f", travel.x))x\(String(format: "%.2f", travel.y))",
+            )
+            if usesInlineTextSelection, !momentumScroll.scrollsLocally {
+                sendPointerPosition(at: gesture.location(in: self))
+            }
+            core.scrollSettler.hold()
+            scrollTouchContent(by: travel, momentum: .none)
         }
 
         func scrollTouchContent(by delta: CGPoint, momentum: TerminalScrollModifiers.Momentum) {

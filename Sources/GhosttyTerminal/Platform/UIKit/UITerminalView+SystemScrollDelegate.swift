@@ -79,6 +79,7 @@
                 systemScroll.lastOffset = scrollView.contentOffset.y
                 guard !systemScroll.isSyncing, let (mapping, position) = systemScrollMapping() else { return }
                 systemScroll.lastDidScroll = CACurrentMediaTime()
+                systemScroll.drag.scrolled()
                 core.holdDisplayLinkForScroll()
                 if abs(moved) > 0.01 {
                     systemScroll.motionDirection = moved > 0 ? 1 : -1
@@ -119,6 +120,8 @@
                 systemScrollCancelAlign()
                 systemScroll.isUIKitMoving = false
                 systemScroll.caughtDirection = 0
+                let delay = touchSelection.scrollGesture?.recognitionDelay ?? 0
+                systemScroll.drag.began(late: delay > TerminalTouchPanTravel.recognitionTime)
                 momentumScroll.panIsActive = true
                 momentumScroll.settleToken += 1
                 softwareKeyboard.tapCandidateArmed = false
@@ -133,6 +136,7 @@
                 targetContentOffset: UnsafeMutablePointer<CGPoint>,
             ) {
                 guard scrollView === systemScroll.driver else { return }
+                systemScrollTakeLostDrag(scrollView, targetContentOffset: targetContentOffset)
                 systemScroll.releaseVelocity = 0
                 guard !scrollRestsAnywhere, let (mapping, _) = systemScrollMapping() else { return }
                 let current = scrollView.contentOffset.y
@@ -146,6 +150,23 @@
                     proposed: targetContentOffset.pointee.y,
                     current: current,
                 )
+            }
+
+            private func systemScrollTakeLostDrag(
+                _ scrollView: UIScrollView,
+                targetContentOffset: UnsafeMutablePointer<CGPoint>,
+            ) {
+                let pan = scrollView.panGestureRecognizer
+                guard pan.state == .ended, !systemScrollIsOutOfRange, let lost = systemScroll.drag.takeLostTravel(
+                    pan.translation(in: self).y,
+                    fingerTravel: touchSelection.scrollGesture?.fingerTravel(to: pan.location(in: self), in: self),
+                    from: scrollView.contentOffset.y,
+                    landing: targetContentOffset.pointee.y,
+                    maxOffset: max(0, scrollView.contentSize.height - scrollView.bounds.height),
+                ) else { return }
+                TerminalDebugLog.log(.input, "system scroll drag had not moved: to=\(String(format: "%.2f", lost.offset))")
+                scrollView.contentOffset.y = lost.offset
+                targetContentOffset.pointee.y = lost.target
             }
 
             func systemScrollDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
