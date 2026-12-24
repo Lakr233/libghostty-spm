@@ -1549,14 +1549,15 @@ import XCTest
             /// An answer this quick says that SpringBoard is running. A slower one is asked for again.
             private static let springBoardPromptAnswer: TimeInterval = 5
 
-            /// The last question goes out this long after a test began to wait, over all its drags, and XCTest gives it up
-            /// 30 s later. See the 300 s a test may take in `Script/test-ui-simulator.sh`.
+            /// How long a question may take before it is dropped and asked again.
+            private static let springBoardQuestionTimeout: TimeInterval = 20
+
+            /// The last question goes out this long after a test began to wait, over all its drags: the waiting ends
+            /// 20 s later at the latest. See the 300 s a test may take in `Script/test-ui-simulator.sh`.
             private static let springBoardPatience: TimeInterval = 130
 
             private var dragTimes: [(start: Date, end: Date)] = []
             private var springBoardWait: TimeInterval = 0
-            /// Whether the question out now has an answer; nil with none out.
-            private var springBoardAnswers: Bool?
 
             private func requireSpringBoard() {
                 var answered = false
@@ -1580,33 +1581,17 @@ import XCTest
                 }
             }
 
-            /// How XCTest words a question it gave up.
-            private static let queryTimeout = "Timed out while evaluating UI query"
-
-            /// Reads SpringBoard's windows, which its main thread has to answer. XCTest records a question it gives up as
-            /// a failure of the test; `record(_:)` takes it as no answer instead.
+            /// Reads SpringBoard's windows, which its main thread has to answer. Not `exists`: with no answer that asks
+            /// three times for 30 s each, takes a spindump and fails the test.
             private func askSpringBoard() -> Bool {
-                let continues = continueAfterFailure
-                continueAfterFailure = true
-                springBoardAnswers = true
-                defer {
-                    springBoardAnswers = nil
-                    continueAfterFailure = continues
-                }
-                _ = XCUIApplication(bundleIdentifier: "com.apple.springboard").windows.firstMatch.exists
-                return springBoardAnswers == true
+                XCUIApplication(bundleIdentifier: "com.apple.springboard").windows.firstMatch
+                    .waitForExistence(timeout: Self.springBoardQuestionTimeout)
             }
 
             /// Says of every failure after a drag when the finger moved and whether SpringBoard answers now, so a stuck
             /// simulator is not taken for a lost scroll. Printed as well: XCTest has spent 100 s on recording a failure,
             /// and the time limit can cut it off.
             override func record(_ issue: XCTIssue) {
-                if springBoardAnswers != nil {
-                    // Anything else that fails while the question is out, a crash of the app say, is a failure.
-                    guard issue.compactDescription.contains(Self.queryTimeout) else { return super.record(issue) }
-                    springBoardAnswers = false
-                    return
-                }
                 guard !dragTimes.isEmpty else { return super.record(issue) }
                 let start = Date()
                 let answered = askSpringBoard()
