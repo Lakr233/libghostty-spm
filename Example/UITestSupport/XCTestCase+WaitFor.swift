@@ -24,9 +24,15 @@ extension XCTestCase {
     ) -> Value? {
         let start = Date()
         var checks = 0
+        var lastError: (any Error)?
         while true {
             let isLast = Date().timeIntervalSince(start) >= timeout
-            let value = try? read()
+            var value: Value?
+            do {
+                value = try read()
+            } catch {
+                lastError = error
+            }
             checks += 1
             if let value, accepted(value) {
                 return value
@@ -34,7 +40,11 @@ extension XCTestCase {
             guard !isLast else {
                 let elapsed = String(format: "%.1f", Date().timeIntervalSince(start))
                 let last = value.map { "\($0)" } ?? "nothing"
-                let report = "Never saw \(description): \(checks) checks in \(elapsed) s, last \(last)"
+                let thrown = lastError.map { ", last error \($0)" } ?? ""
+                let report = "Never saw \(description): \(checks) checks in \(elapsed) s, last \(last)\(thrown)"
+                // The log as well: a test that runs into its time limit loses
+                // its attachments.
+                print("wait-timeout: \(report)")
                 let attachment = XCTAttachment(string: report)
                 attachment.name = "wait-timeout"
                 attachment.lifetime = .keepAlways

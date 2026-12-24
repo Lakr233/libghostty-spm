@@ -47,6 +47,11 @@ import XCTest
         /// failure is called, so there is no reason to cut it fine.
         private static let stepTimeout: TimeInterval = 15
 
+        /// How long a menu may take to close. All 421 that closed on hosted
+        /// runners were gone at the first look, a second after the tap. A
+        /// slow query does not count against it, see `waitFor`.
+        private static let menuCloseTimeout: TimeInterval = 4
+
         /// Pins the app to English so menu titles and key labels match the
         /// strings below on any host language (a Chinese system localizes
         /// UIKit's edit menu and the keyboard's Space and Return keys).
@@ -334,16 +339,10 @@ import XCTest
 
         private func sendAppToBackgroundAndBack() {
             #if targetEnvironment(macCatalyst)
-                // A Cmd+H sent while the app is still settling after the
-                // previous unhide can be dropped; one retry tells that apart
-                // from an app that cannot hide.
+                // Once: none of 19 runs on hosted runners needed a second Cmd+H.
                 let window = app.windows.firstMatch
-                var isAway = false
-                for _ in 1 ... 2 where !isAway {
-                    app.typeKey("h", modifierFlags: .command)
-                    isAway = waitFor("the window hidden", timeout: Self.stepTimeout, failing: false, read: { window.isHittable }) { !$0 } != nil
-                }
-                XCTAssertTrue(isAway, "The app did not hide")
+                app.typeKey("h", modifierFlags: .command)
+                waitFor("the window hidden", timeout: Self.launchTimeout, read: { window.isHittable }) { !$0 }
                 app.activate()
                 XCTAssertTrue(window.waitForExistence(timeout: Self.stepTimeout))
             #else
@@ -383,18 +382,12 @@ import XCTest
 
         #if targetEnvironment(macCatalyst)
             private func dragWindowLeftEdge(_ window: XCUIElement, by dx: CGFloat) {
-                let originalWidth = window.frame.width
-                for _ in 0 ..< 2 {
-                    let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-                        .withOffset(CGVector(dx: 1, dy: 0))
-                    // A mouse drag. Since Xcode 27 `press(forDuration:thenDragTo:)`
-                    // plays a touch digitizer gesture on the Mac, which moves no
-                    // window edge and selects nothing.
-                    edge.click(forDuration: 0.3, thenDragTo: edge.withOffset(CGVector(dx: dx, dy: 0)))
-                    if abs(window.frame.width - originalWidth) > 20 {
-                        return
-                    }
-                }
+                let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                    .withOffset(CGVector(dx: 1, dy: 0))
+                // A mouse drag. Since Xcode 27 `press(forDuration:thenDragTo:)`
+                // plays a touch digitizer gesture on the Mac, which moves no
+                // window edge and selects nothing.
+                edge.click(forDuration: 0.3, thenDragTo: edge.withOffset(CGVector(dx: dx, dy: 0)))
             }
 
             private func waitForFrameWidth(of window: XCUIElement, _ condition: (CGFloat) -> Bool) {
@@ -415,7 +408,7 @@ import XCTest
                 command.tap()
                 app.keys["c"].tap()
                 XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
 
                 // Copy spends the armed modifier; ordinary typing and the
                 // next Command shortcut must still reach the shell afterwards.
@@ -444,7 +437,7 @@ import XCTest
                     XCTAssertTrue(app.menuItems["Send Key"].waitForExistence(timeout: Self.stepTimeout))
                     app.menuItems["Send Key"].tap()
                     XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
-                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                    waitForMenuToClose("Copy")
 
                     // A public key spends an armed modifier exactly once.
                     tapSoftwareKeys("echo x")
@@ -471,7 +464,7 @@ import XCTest
                     case "control": revealNativeMenuItem("Send Control A").tap()
                     default: revealNativeMenuItem("Send Escape").tap()
                     }
-                    XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                    waitForMenuToClose("Copy")
                     // A range kept behind the dismissed menu would take this
                     // tap instead of the keyboard.
                     let settled = try XCTUnwrap(waitForSettledKeyboard())
@@ -487,7 +480,7 @@ import XCTest
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
                 XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
             }
 
@@ -508,7 +501,7 @@ import XCTest
                         XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                         app.menuItems["Copy"].tap()
-                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                        waitForMenuToClose("Copy")
                         XCTAssertEqual(copiedSelectionText(in: terminal), "touch-copy-ready")
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                     }
@@ -527,7 +520,7 @@ import XCTest
                             XCTAssertFalse(app.keyboards.firstMatch.exists)
                         }
                         app.menuItems["Copy"].tap()
-                        XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                        waitForMenuToClose("Copy")
                         XCTAssertTrue((copiedSelectionText(in: terminal) ?? "").contains("touch-copy-ready"))
                         XCTAssertFalse(app.keyboards.firstMatch.exists)
                     }
@@ -577,7 +570,7 @@ import XCTest
                 word.doubleTap()
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).click()
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
 
                 typeTerminalText("clear\necho \(iPadPointerSelectionPrefix)\(expectedPointerSelection)\n", in: terminal)
                 waitForOutputLine("\(iPadPointerSelectionPrefix)\(expectedPointerSelection)")
@@ -591,7 +584,7 @@ import XCTest
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 waitForKeyboardFocus(in: terminal)
                 app.typeKey("c", modifierFlags: .command)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
                 let copied = try XCTUnwrap(copiedSelectionText(in: terminal))
                 XCTAssertEqual(copied, "touch-copy-ready")
                 // XCTest's typeText can deliver through the pasteboard and
@@ -637,7 +630,7 @@ import XCTest
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.8)).press(forDuration: Self.longPressDuration)
                 XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.8)).tap()
-                XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Select")
                 waitForKeyboardFocus(in: terminal)
                 toggleKeyboard(in: terminal, to: false)
             }
@@ -723,7 +716,7 @@ import XCTest
                 XCTAssertTrue(app.menuItems["Copy"].exists)
                 app.menuItems["Open Link"].tap()
                 waitForOpenedURL("https://example.com/tap", in: opened)
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
 
                 // Long press on a non-web OSC 8 link also leads the menu with Open Link.
                 pointerCell(in: terminal, column: 4, row: 2).press(forDuration: Self.longPressDuration)
@@ -881,7 +874,7 @@ import XCTest
                 wordPoint.doubleTap()
                 XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: Self.stepTimeout))
                 terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
-                XCTAssertTrue(app.menuItems["Copy"].waitForNonExistence(timeout: Self.stepTimeout))
+                waitForMenuToClose("Copy")
                 waitForKeyboardFocus(in: terminal)
             }
 
@@ -1003,16 +996,26 @@ import XCTest
                 ]
             #endif
             var missing: [String] = []
+            // For all of them, so that the list of missing ones is out before
+            // the 300 s a test gets: the slowest run to pass took 58 s here.
+            let deadline = Date().addingTimeInterval(140)
             for chord in chords {
-                app.typeKey(chord.key, modifierFlags: chord.flags)
                 let name = "\(chord.flags.rawValue)+\(chord.key)"
-                let arrived = waitFor("the chord \(name)", timeout: Self.stepTimeout, failing: false, read: { log.value as? String }) {
-                    $0.contains(chord.sent)
+                let left = deadline.timeIntervalSinceNow
+                guard left > 0 else {
+                    missing.append("\(name) (no time left to press it)")
+                    continue
                 }
+                app.typeKey(chord.key, modifierFlags: chord.flags)
+                let arrived = waitFor(
+                    "the chord \(name)", timeout: min(left, Self.stepTimeout), failing: false, read: { log.value as? String },
+                    until: { $0.contains(chord.sent) },
+                )
                 if arrived == nil {
                     missing.append(name)
                 }
             }
+            print("chords missing: \(missing)")
             capture("hardware-control-chords")
             XCTAssertEqual(missing, [], "\(log.value as? String ?? "")")
         }
@@ -1090,7 +1093,7 @@ import XCTest
                     } else {
                         XCTAssertTrue(app.menuItems["Select"].waitForExistence(timeout: Self.stepTimeout))
                         tapTerminal(in: terminal)
-                        XCTAssertTrue(app.menuItems["Select"].waitForNonExistence(timeout: Self.stepTimeout))
+                        waitForMenuToClose("Select")
                     }
 
                     dismissTerminalKeyboard(in: terminal)
@@ -1246,6 +1249,10 @@ import XCTest
                 )
             }
 
+            private func waitForMenuToClose(_ item: String) {
+                waitFor("the menu with \(item) closed", timeout: Self.menuCloseTimeout, read: { app.menuItems[item].exists }) { !$0 }
+            }
+
             private func waitForOpenedURL(_ url: String, in opened: XCUIElement) {
                 waitFor("\(url) opened", timeout: Self.stepTimeout, read: { opened.value as? String }) { $0.contains(url) }
             }
@@ -1333,11 +1340,12 @@ import XCTest
             }
 
             func testFingerScrollRestsWhereItIsLeft() throws {
-                // Each drag aims at the middle of a row, given what the one
-                // before it fell short of the finger's travel. A loaded
-                // runner can deliver a drag late enough to glide, so the
-                // drags go on until one rests well between two rows; a
-                // viewport that settles never does.
+                // The drags set up the premise, a viewport left well between
+                // two rows; the test is that it stays there. Each aims at the
+                // middle of a row, given what the one before it fell short of
+                // the finger's travel. A loaded runner can deliver a drag late
+                // enough to glide, so more are made until one rests there. A
+                // viewport that settles never does, and fails the premise.
                 let rows = try scrolledRows(
                     launching: ["--ui-testing-scroll-anywhere"], dragging: [2.5, nil],
                     until: { (0.2 ... 0.8).contains($0 - $0.rounded(.down)) },
