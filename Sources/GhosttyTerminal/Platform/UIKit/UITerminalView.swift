@@ -58,6 +58,15 @@
                 }
             }
 
+            /// Called for every tapped key of the accessory bar except the
+            /// modifiers, which only arm. Sends the key to the terminal; an
+            /// `.action` does nothing here. Override it to act on an
+            /// `.action`, or to take another key instead of the terminal.
+            /// Declared in the class body so host subclasses can override it.
+            open func performInputAccessoryItem(_ item: TerminalInputAccessoryItem) {
+                handleInputBarItem(item)
+            }
+
             /// Toggles the software keyboard after a clean tap's click lands.
             /// Declared in the class body so host subclasses can override it (e.g. keyboard lock).
             open func toggleSoftwareKeyboard() {
