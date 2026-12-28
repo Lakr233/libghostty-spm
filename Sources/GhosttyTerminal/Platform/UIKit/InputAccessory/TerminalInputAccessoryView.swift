@@ -172,7 +172,7 @@
                 let image: UIImage? = if case let .image(image, _) = presentation { image } else { nil }
                 let fitsTitle = systemImage == nil && image == nil
                 let button = AccessoryButton(size: Self.buttonSize, fitsTitle: fitsTitle) { [weak terminalView] in
-                    terminalView?.handleInputBarItem(item)
+                    terminalView?.performInputAccessoryItem(item)
                 }
                 button.accessibilityLabel = title
 

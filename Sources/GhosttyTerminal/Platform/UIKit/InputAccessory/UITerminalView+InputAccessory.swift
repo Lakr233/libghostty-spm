@@ -29,7 +29,7 @@
                     commitMarkedTextIfStickyModifiersAreActive()
                     _ = stickyModifiers.consumeForNextKey()
                     pasteFromPasteboard()
-                case .ctrl, .alt, .command, .divider:
+                case .ctrl, .alt, .command, .action, .divider:
                     break
                 }
             }

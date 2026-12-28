@@ -618,6 +618,32 @@ import XCTest
                 waitForOutputLine("after-pinch")
             }
 
+            func testAccessoryActionReachesTheHostAndSendsNothing() throws {
+                launchApp(["--ui-testing-host-key"])
+                let terminal = try requireTerminalInteractionTarget()
+                waitForKeyboardFocus(in: terminal)
+                let compose = accessoryKey("Compose")
+                XCTAssertTrue(compose.waitForExistence(timeout: Self.stepTimeout))
+                XCTAssertLessThan(compose.frame.maxX, accessoryKey("Escape").frame.minX)
+                capture("accessory-action")
+
+                // An action leaves an armed modifier for the next key.
+                accessoryKey("Control").tap()
+                compose.tap()
+                XCTAssertEqual(terminal.value as? String, "action:compose")
+                app.keys["a"].tap()
+                let log = app.descendants(matching: .any)["terminal.keyLog"].firstMatch
+                waitFor("Control A sent", timeout: Self.stepTimeout, read: { log.value as? String }) {
+                    $0.components(separatedBy: "\n").last?.contains("keycode=0 mods=0x2 ") == true
+                }
+
+                // The host takes "|"; "/" still goes to the terminal.
+                accessoryKey("|").tap()
+                XCTAssertEqual(terminal.value as? String, "taken:|")
+                accessoryKey("/").tap()
+                waitForViewport("the slash alone") { Self.outputLines(of: $0).last?.hasSuffix("% /") == true }
+            }
+
             func testInlineSingleTapTogglesKeyboardAndKeepsNativeAccessory() throws {
                 launchApp()
                 let terminal = try requireTerminalInteractionTarget()

@@ -7,15 +7,15 @@
     #if !targetEnvironment(macCatalyst)
         import UIKit
 
-        /// How the accessory bar draws a text key, apart from what it sends.
+        /// How the accessory bar draws a text or action key, apart from what it does.
         public enum TerminalInputAccessoryItemPresentation: Equatable, Sendable {
             /// A label on one line, in a capsule that widens to fit it.
             case text(String)
             /// A picture filling a round button, cropped to the circle; an SF
             /// Symbol image is a glyph instead, centered like the built-in
             /// keys' and tinted with the bar's foreground.
-            /// `accessibilityLabel` names the key; without one the key's text
-            /// does.
+            /// `accessibilityLabel` names the key; without one the key's text,
+            /// or an action's identifier, does.
             case image(UIImage, accessibilityLabel: String? = nil)
         }
 
@@ -56,6 +56,11 @@
             /// or an icon. It sends exactly what `symbol` would.
             case presentedSymbol(String, presentation: TerminalInputAccessoryItemPresentation)
             case paste
+            /// A key of the host's own, drawn as `presentation`. It sends
+            /// nothing and leaves armed modifiers armed: override
+            /// ``UITerminalView/performInputAccessoryItem(_:)`` and act on
+            /// `identifier`.
+            case action(identifier: String, presentation: TerminalInputAccessoryItemPresentation)
             case divider
 
             /// A key that sends `text` and is drawn as `presentation`; spelled
@@ -70,7 +75,8 @@
             /// The English name the accessory bar uses as the button's
             /// accessibility label; `symbol` returns its literal text, a
             /// presented one its label or its image's `accessibilityLabel`
-            /// (else the text), and `divider` has none. Public so a host's
+            /// (else the text, or an action's identifier), and `divider` has
+            /// none. Public so a host's
             /// bar-configuration UI can describe items without duplicating
             /// this table.
             public var title: String? {
@@ -85,7 +91,7 @@
                 case .arrowDown: "Down Arrow"
                 case .arrowRight: "Right Arrow"
                 case let .symbol(symbol): symbol
-                case let .presentedSymbol(symbol, _):
+                case let .presentedSymbol(symbol, _), let .action(symbol, _):
                     switch presentation {
                     case let .text(label): label
                     case let .image(_, accessibilityLabel): accessibilityLabel ?? symbol
@@ -96,16 +102,17 @@
                 }
             }
 
-            /// How the bar draws a text key: `symbol` as `.text` of all it
-            /// sends, a presented one as given — except an empty `.text`,
-            /// which shows the text it sends. `nil` for items drawn as glyphs
+            /// How the bar draws a text or action key: `symbol` as `.text` of
+            /// all it sends, a presented one as given — except an empty
+            /// `.text`, which shows the text it sends or the identifier. `nil` for items drawn as glyphs
             /// or not drawn at all. Public so a host's bar-configuration UI
             /// draws keys the way the bar does.
             public var presentation: TerminalInputAccessoryItemPresentation? {
                 switch self {
                 case let .symbol(symbol): .text(symbol)
-                case let .presentedSymbol(symbol, .text(label)) where label.isEmpty: .text(symbol)
-                case let .presentedSymbol(_, presentation): presentation
+                case let .presentedSymbol(symbol, .text(label)) where label.isEmpty,
+                     let .action(symbol, .text(label)) where label.isEmpty: .text(symbol)
+                case let .presentedSymbol(_, presentation), let .action(_, presentation): presentation
                 default: nil
                 }
             }
@@ -119,7 +126,7 @@
             }
 
             /// The SF Symbol the accessory bar renders for this item; nil for
-            /// items drawn as text (`symbol`) or non-buttons (`divider`). Public
+            /// items drawn as `presentation` or non-buttons (`divider`). Public
             /// so a host's bar-configuration UI shows the same glyphs as the bar.
             public var systemImage: String? {
                 switch self {
@@ -133,7 +140,7 @@
                 case .arrowDown: "arrowtriangle.down.fill"
                 case .arrowRight: "arrowtriangle.right.fill"
                 case .paste: "doc.on.clipboard"
-                case .symbol, .presentedSymbol, .divider: nil
+                case .symbol, .presentedSymbol, .action, .divider: nil
                 }
             }
 

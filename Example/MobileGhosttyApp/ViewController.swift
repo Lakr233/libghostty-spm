@@ -112,6 +112,14 @@ final class ViewController: UIViewController {
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-pasteboard") {
                 UIPasteboard.general.string = "paste fixture"
             }
+            #if !targetEnvironment(macCatalyst)
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-host-key") {
+                    let image = UIImage(systemName: "square.and.pencil") ?? UIImage()
+                    terminalView.inputAccessoryItems = [
+                        .action(identifier: "compose", presentation: .image(image, accessibilityLabel: "Compose")),
+                    ] + TerminalInputAccessoryItem.defaultItems
+                }
+            #endif
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-touch-menu") {
                 UIPasteboard.general.items = []
             }
@@ -685,6 +693,25 @@ private final class MobileExampleTerminalView: TerminalView {
         private var showsTestMenuItems: Bool {
             ProcessInfo.processInfo.arguments.contains("--ui-testing-touch-menu")
                 || ProcessInfo.processInfo.arguments.contains("--ui-testing-host-menu")
+        }
+    #endif
+
+    #if !targetEnvironment(macCatalyst)
+        override func performInputAccessoryItem(_ item: TerminalInputAccessoryItem) {
+            #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-host-key") {
+                    switch item {
+                    case let .action(identifier, _):
+                        accessibilityValue = "action:" + identifier
+                        return
+                    case .symbol("|"):
+                        accessibilityValue = "taken:|"
+                        return
+                    default: break
+                    }
+                }
+            #endif
+            super.performInputAccessoryItem(item)
         }
     #endif
 

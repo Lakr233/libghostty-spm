@@ -114,6 +114,27 @@ terminalView.inputAccessoryItems = [
 #endif
 #endif
 </code></pre>
+<p>An <code>.action</code> item puts a key of the host's own on the bar. It sends nothing to the terminal; override <code>performInputAccessoryItem(_:)</code> in a <code>TerminalView</code> subclass to act on its identifier. Every other key but the modifiers comes through the same method, so a host can take one for itself by not calling <code>super</code>.</p>
+<pre><code class="language-swift">#if canImport(UIKit)
+#if !targetEnvironment(macCatalyst)
+terminalView.inputAccessoryItems = [
+    .action(
+        identifier: "compose",
+        presentation: .image(UIImage(systemName: "square.and.pencil")!, accessibilityLabel: "Compose")
+    ),
+] + TerminalInputAccessoryItem.defaultItems
+
+// In the TerminalView subclass:
+override func performInputAccessoryItem(_ item: TerminalInputAccessoryItem) {
+    if case .action(identifier: "compose", presentation: _) = item {
+        showComposer()
+    } else {
+        super.performInputAccessoryItem(item)
+    }
+}
+#endif
+#endif
+</code></pre>
 
 <nav class="pager" aria-label="Sibling pages">
   <a class="prev" href="swiftui.html">SwiftUI</a>
