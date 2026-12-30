@@ -74,6 +74,17 @@ struct TerminalPointerPolicyTests {
         )
     }
 
+    @Test(arguments: [
+        (0, GHOSTTY_MOUSE_LEFT), (1, GHOSTTY_MOUSE_RIGHT), (2, GHOSTTY_MOUSE_MIDDLE),
+        (3, GHOSTTY_MOUSE_EIGHT), (4, GHOSTTY_MOUSE_NINE), (5, GHOSTTY_MOUSE_SIX),
+        (6, GHOSTTY_MOUSE_SEVEN), (7, GHOSTTY_MOUSE_FOUR), (8, GHOSTTY_MOUSE_FIVE),
+        (9, GHOSTTY_MOUSE_TEN), (10, GHOSTTY_MOUSE_ELEVEN),
+        (-1, GHOSTTY_MOUSE_UNKNOWN), (11, GHOSTTY_MOUSE_UNKNOWN),
+    ] as [(Int, ghostty_input_mouse_button_e)])
+    func `AppKit button numbers map as in Ghostty's macOS app`(number: Int, button: ghostty_input_mouse_button_e) {
+        #expect(TerminalPointerPolicy.ghosttyButton(appKitButtonNumber: number) == button)
+    }
+
     @Test
     func `host secondary menu is blocked while the mouse is captured`() {
         #expect(
