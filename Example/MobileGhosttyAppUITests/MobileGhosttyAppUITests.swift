@@ -717,6 +717,50 @@ import XCTest
                 waitForKeyboardFocus(false, in: declinedTerminal)
             }
 
+            func testTouchTapLeavesWebLinksToHostOverride() throws {
+                try checkTapOnWebLinkOpensNothing(["--ui-testing-no-web-links-on-tap"], hook: "tap:declined", keyboardStays: false)
+            }
+
+            func testTouchTapLeavesWebLinksToMouseTrackingProgram() throws {
+                try checkTapOnWebLinkOpensNothing(["--ui-testing-mouse-capture"], hook: nil, keyboardStays: false)
+            }
+
+            func testTouchTapHandledByHostDuringMouseTrackingKeepsKeyboard() throws {
+                try checkTapOnWebLinkOpensNothing(
+                    ["--ui-testing-mouse-capture", "--ui-testing-host-handles-taps"], hook: "tap:handled", keyboardStays: true,
+                )
+            }
+
+            func testTouchTapDeclinedByHostDuringMouseTrackingTogglesKeyboard() throws {
+                try checkTapOnWebLinkOpensNothing(
+                    ["--ui-testing-mouse-capture", "--ui-testing-no-web-links-on-tap"], hook: "tap:declined", keyboardStays: false,
+                )
+            }
+
+            /// Taps the fixture's http link once. `hook` is what the example app's tap override says of itself.
+            private func checkTapOnWebLinkOpensNothing(_ arguments: [String], hook: String?, keyboardStays: Bool) throws {
+                launchApp(["--ui-testing-open-url", "--ui-testing-link-fixture"] + arguments)
+                let terminal = try requireTerminalInteractionTarget()
+                waitForOutputLine("alpha beta gamma")
+                waitForKeyboardFocus(in: terminal)
+                let opened = app.staticTexts["terminal.openedURL"]
+                XCTAssertTrue(opened.waitForExistence(timeout: Self.stepTimeout))
+
+                let link = pointerCell(in: terminal, column: 10, row: 0)
+                if isIPad {
+                    link.tap()
+                } else {
+                    link.press(forDuration: 0.01)
+                }
+                // The hook, the click and the keyboard toggle share one main-thread turn, so once
+                // the hook has spoken, a keyboard still up was left alone.
+                if let hook {
+                    waitFor("the tap hook to say \(hook)", timeout: Self.stepTimeout, read: { terminal.value as? String }) { $0 == hook }
+                }
+                waitForKeyboardFocus(keyboardStays, in: terminal)
+                XCTAssertEqual(opened.value as? String ?? "", "")
+            }
+
             func testInlineTouchMenuOpensLinks() throws {
                 launchApp(["--ui-testing-open-url", "--ui-testing-link-fixture"])
                 let terminal = try requireTerminalInteractionTarget()

@@ -213,6 +213,13 @@ keyboard. A tap finds a link's URL through Ghostty's link preview, so with
 `link-previews = false` only the menu and ⌘ open links, and with
 `link-previews = osc8` a tap opens only OSC 8 hyperlinks.
 
+A host that wants its own tap policy overrides
+`UITerminalView.openWebLinkFromTap(at:)` in a subclass. It runs for every
+unmodified finger tap that would click, also while the program tracks the
+mouse; the default leaves those taps to the program. Return `true` when the
+tap was handled, or `false`, as when there is no link, to let it click and
+toggle the keyboard as usual.
+
 `TerminalViewState.onHoverLink` hears the link before the click: the URL of
 the highlighted link under the pointer (Cmd held, by default), an OSC 8
 hyperlink's URI whatever text it shows, and `nil` as the pointer leaves it.
@@ -268,7 +275,8 @@ and rendering regardless. The overridable seams are everything UIKit/AppKit
 give a view (`hitTest`, `canBecomeFirstResponder`) plus
 `UITerminalView.toggleSoftwareKeyboard()`, which a clean tap calls after its
 click has been sent — override it to keep a tap from raising or dismissing
-the software keyboard.
+the software keyboard — and `UITerminalView.openWebLinkFromTap(at:)`, the
+tap-link policy hook (see [Opening Links](#opening-links)).
 
 On iOS, inline touch selection is on by default (`usesInlineTextSelection`;
 Mac Catalyst uses pointer selection instead). A single tap first clears an active selection
