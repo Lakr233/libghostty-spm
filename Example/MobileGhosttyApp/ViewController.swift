@@ -262,11 +262,14 @@ final class ViewController: UIViewController {
         #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-testing-link-fixture") {
                 terminalView.becomeFirstResponder()
-                let text = "\u{1B}[2J\u{1B}[H"
+                var text = "\u{1B}[2J\u{1B}[H"
                     + "https://example.com/tap\r\n"
                     + "\u{1B}]8;;https://example.com/osc8\u{1B}\\open-here\u{1B}]8;;\u{1B}\\\r\n"
                     + "\u{1B}]8;;mailto:test@example.com\u{1B}\\mail-link\u{1B}]8;;\u{1B}\\\r\n"
                     + "alpha beta gamma\r\n"
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing-mouse-capture") {
+                    text += "\u{1B}[?1000h\u{1B}[?1006h"
+                }
                 shellSession.terminalSession.receive(text)
                 return
             }
@@ -687,6 +690,21 @@ private final class MobileExampleTerminalView: TerminalView {
                 || ProcessInfo.processInfo.arguments.contains("--ui-testing-host-menu")
         }
     #endif
+
+    override func openWebLinkFromTap(at point: CGPoint) -> Bool {
+        #if DEBUG
+            // The value tells the tests that the hook ran, whatever came of the tap.
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing-no-web-links-on-tap") {
+                accessibilityValue = "tap:declined"
+                return false
+            }
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing-host-handles-taps") {
+                accessibilityValue = "tap:handled"
+                return true
+            }
+        #endif
+        return super.openWebLinkFromTap(at: point)
+    }
 
     override func touchMenuItems(for context: TerminalTouchMenuContext) -> [UIMenuElement] {
         var items = super.touchMenuItems(for: context)

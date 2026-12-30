@@ -152,21 +152,19 @@
         }
 
         #if !targetEnvironment(macCatalyst)
-            /// Sends a tap click; returns true when it opened a link or carried Cmd (leaving the keyboard alone).
+            /// Sends a tap click; returns true when ``openWebLinkFromTap(at:)`` handled the tap or it carried Cmd (leaving the keyboard alone).
             func sendTapClick(at point: CGPoint) -> Bool {
                 guard let surface else { return false }
                 var mods = TerminalInputModifiers(rawValue: pointerMods().rawValue)
                 mods.formUnion(stickyModifiers.consumeForNextKey())
                 pointer.lastSelectionRect = nil
                 pointer.selectionStartPoint = nil
-                if !surface.isMouseCaptured {
-                    if mods.contains(.super_) {
-                        sendCommandClick(at: point, mods: mods, on: surface)
-                        return true
-                    }
-                    if mods.isDisjoint(with: [.shift, .ctrl, .alt]), openWebLink(at: point, on: surface) {
-                        return true
-                    }
+                if !surface.isMouseCaptured, mods.contains(.super_) {
+                    sendCommandClick(at: point, mods: mods, on: surface)
+                    return true
+                }
+                if mods.isDisjoint(with: [.shift, .ctrl, .alt, .super_]), openWebLinkFromTap(at: point) {
+                    return true
                 }
                 sendPointerPosition(at: tapClickPoint(for: point, on: surface))
                 surface.sendMouseButton(state: GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, modifiers: mods)

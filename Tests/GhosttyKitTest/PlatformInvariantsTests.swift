@@ -8,6 +8,10 @@
     /// `UIScrollViewDelegate` without colliding with `UITerminalView`.
     private final class UITerminalViewSubclassProbe: UITerminalView, UIScrollViewDelegate {
         override func toggleSoftwareKeyboard() {}
+        override func openWebLinkFromTap(at point: CGPoint) -> Bool {
+            super.openWebLinkFromTap(at: point)
+        }
+
         override func touchMenuItems(for context: TerminalTouchMenuContext) -> [UIMenuElement] {
             super.touchMenuItems(for: context)
         }

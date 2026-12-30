@@ -106,6 +106,20 @@
             defaultTouchMenuItems(at: context.sourcePoint, selecting: true) + context.systemMenuItems
         }
 
+        /// Handles an unmodified finger tap before the terminal clicks, also while the program tracks the mouse.
+        /// The default opens an http or https link through the URL delegate, and returns false during mouse tracking.
+        /// Override to supply your own policy. Return true when the tap was handled, or false, as when there is no link,
+        /// to let it click and toggle the keyboard as usual. Command taps and Open Link use their own paths.
+        /// Unused on Mac Catalyst.
+        open func openWebLinkFromTap(at point: CGPoint) -> Bool {
+            guard let surface, !surface.isMouseCaptured else { return false }
+            return openWebLink(at: point, on: surface)
+        }
+
+        /// Whether a finger tap would now stop momentum scrolling instead of clicking.
+        /// Read it before the terminal receives the touch, which stops the momentum. Unused on Mac Catalyst.
+        public var touchTapStopsMomentum: Bool { isMomentumScrolling }
+
         open weak var delegate: (any TerminalSurfaceViewDelegate)? {
             get { core.delegate }
             set { core.delegate = newValue }
