@@ -209,11 +209,19 @@
         }
 
         override open func otherMouseDown(with event: NSEvent) {
-            sendMouseButton(GHOSTTY_MOUSE_MIDDLE, pressed: true, event: event)
+            sendMouseButton(
+                TerminalPointerPolicy.ghosttyButton(appKitButtonNumber: event.buttonNumber),
+                pressed: true,
+                event: event,
+            )
         }
 
         override open func otherMouseUp(with event: NSEvent) {
-            sendMouseButton(GHOSTTY_MOUSE_MIDDLE, pressed: false, event: event)
+            sendMouseButton(
+                TerminalPointerPolicy.ghosttyButton(appKitButtonNumber: event.buttonNumber),
+                pressed: false,
+                event: event,
+            )
         }
 
         override open func mouseMoved(with event: NSEvent) {

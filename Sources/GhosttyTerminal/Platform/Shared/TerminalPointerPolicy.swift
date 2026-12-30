@@ -17,6 +17,24 @@ enum TerminalPointerPolicy {
         return GHOSTTY_MOUSE_LEFT
     }
 
+    /// `NSEvent.buttonNumber`, mapped as Ghostty's own macOS app does.
+    static func ghosttyButton(appKitButtonNumber number: Int) -> ghostty_input_mouse_button_e {
+        switch number {
+        case 0: GHOSTTY_MOUSE_LEFT
+        case 1: GHOSTTY_MOUSE_RIGHT
+        case 2: GHOSTTY_MOUSE_MIDDLE
+        case 3: GHOSTTY_MOUSE_EIGHT
+        case 4: GHOSTTY_MOUSE_NINE
+        case 5: GHOSTTY_MOUSE_SIX
+        case 6: GHOSTTY_MOUSE_SEVEN
+        case 7: GHOSTTY_MOUSE_FOUR
+        case 8: GHOSTTY_MOUSE_FIVE
+        case 9: GHOSTTY_MOUSE_TEN
+        case 10: GHOSTTY_MOUSE_ELEVEN
+        default: GHOSTTY_MOUSE_UNKNOWN
+        }
+    }
+
     /// The modifiers a tap or a click takes as held after a hardware key
     /// (HID usage). UIKit's event for a modifier's release still carries that
     /// modifier's flag. Caps Lock's flag is the lock, not the key, and stays.
