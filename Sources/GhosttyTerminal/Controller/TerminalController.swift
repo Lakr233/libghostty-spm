@@ -95,6 +95,10 @@ public final class TerminalController {
     /// The currently active color scheme.
     public private(set) var effectiveColorScheme: TerminalColorScheme = .light
 
+    /// Suppresses soft `GHOSTTY_ACTION_RELOAD_CONFIG` callbacks while `setColorScheme`
+    /// is updating runtime color schemes immediately before a single `ghostty_app_update_config`.
+    var suppressReloadConfigAction = false
+
     /// The effective config's `background`.
     public internal(set) var backgroundColor = TerminalColor(red: 0x28, green: 0x2C, blue: 0x34)
 
@@ -180,25 +184,61 @@ public final class TerminalController {
         willChange: (() -> Void)?,
     ) -> Bool {
         guard scheme != effectiveColorScheme else {
-            if let app {
-                ghostty_app_set_color_scheme(app, scheme.ghosttyValue)
-            }
+            syncRuntimeColorScheme(scheme, suppressReload: false)
             return false
         }
 
         let resolved = resolveEffectiveConfig(colorScheme: scheme)
-        guard applyResolvedConfig(
+        return applyResolvedConfig(
             resolved,
             willChange: willChange,
             applyState: { effectiveColorScheme = scheme },
-        ) else {
-            return false
+            beforeRuntimeUpdate: { [self] in
+                syncRuntimeColorScheme(scheme, suppressReload: true)
+            },
+            forceRuntimeUpdateIfUnchanged: true,
+        )
+    }
+
+    /// Pushes `scheme` to both the Ghostty app (for future surfaces) and all currently
+    /// attached surfaces (for live `CSI ?996n` / mode-2031 reporting).
+    func syncRuntimeColorScheme(_ scheme: TerminalColorScheme, suppressReload: Bool) {
+        let previousSuppress = suppressReloadConfigAction
+        if suppressReload {
+            suppressReloadConfigAction = true
+        }
+        defer {
+            suppressReloadConfigAction = previousSuppress
         }
 
+        let ghosttyScheme = scheme.ghosttyValue
         if let app {
-            ghostty_app_set_color_scheme(app, scheme.ghosttyValue)
+            ghostty_app_set_color_scheme(app, ghosttyScheme)
         }
-        return true
+        for bridge in retainedBridges {
+            if let rawSurface = bridge.rawSurface {
+                ghostty_surface_set_color_scheme(rawSurface, ghosttyScheme)
+            }
+        }
+    }
+
+    /// Handles Ghostty's `GHOSTTY_ACTION_RELOAD_CONFIG` soft reload request (emitted by
+    /// `ghostty_app_set_color_scheme` and `ghostty_surface_set_color_scheme`) so
+    /// conditional-state changes reach `Termio`.
+    func handleReloadConfigAction(target: ghostty_target_s, soft: Bool) -> Bool {
+        guard soft, !suppressReloadConfigAction, let config else { return false }
+        switch target.tag {
+        case GHOSTTY_TARGET_APP:
+            guard let app else { return false }
+            ghostty_app_update_config(app, config)
+            return true
+        case GHOSTTY_TARGET_SURFACE:
+            guard let surface = target.target.surface else { return false }
+            ghostty_surface_update_config(surface, config)
+            return true
+        default:
+            return false
+        }
     }
 
     // MARK: - Theme

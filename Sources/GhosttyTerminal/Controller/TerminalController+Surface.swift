@@ -50,6 +50,7 @@ extension TerminalController {
                     if case let .inMemory(session) = configuration.backend {
                         session.setSurface(surface)
                     }
+                    ghostty_surface_set_color_scheme(surface, effectiveColorScheme.ghosttyValue)
                     holdFontSize(of: surface, from: configuration)
                     return surface
                 }
