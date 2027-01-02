@@ -32,8 +32,21 @@ func terminalControllerActionCallback(
     target: ghostty_target_s,
     action: ghostty_action_s,
 ) -> Bool {
-    guard ghostty_app_userdata(appPtr) != nil,
-          target.tag == GHOSTTY_TARGET_SURFACE,
+    guard let appUserdata = ghostty_app_userdata(appPtr) else { return false }
+
+    if action.tag == GHOSTTY_ACTION_RELOAD_CONFIG {
+        let controller = Unmanaged<TerminalController>.fromOpaque(appUserdata).takeUnretainedValue()
+        let soft = action.action.reload_config.soft
+        guard Thread.isMainThread else {
+            terminalRunOnMain { _ = controller.handleReloadConfigAction(target: target, soft: soft) }
+            return false
+        }
+        return MainActor.assumeIsolated {
+            controller.handleReloadConfigAction(target: target, soft: soft)
+        }
+    }
+
+    guard target.tag == GHOSTTY_TARGET_SURFACE,
           let surfacePtr = target.target.surface,
           let bridgePtr = ghostty_surface_userdata(surfacePtr)
     else { return false }
